@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"example.invalid/hearthlog/internal/model"
 	"example.invalid/hearthlog/internal/storage/sqlite"
@@ -15,17 +16,26 @@ const demoWorkspace = "ws_demo_a"
 const demoSource = "src_demo_api"
 
 func (s *Server) nativeIngest(w http.ResponseWriter, r *http.Request) {
-	auth := r.Header.Get("Authorization")
-	if len(auth) < 8 || auth[:7] != "Bearer " || !s.verifyWrite(auth[7:]) {
+	scope, tokenHash, ok := s.authenticateWrite(r)
+	if !ok {
+		s.diag.authDenied.Add(1)
 		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
 		return
 	}
+	if allowed, waitSec := s.limiter.allow(scope.WorkspaceID+"/"+scope.SourceID, s.store.AuthNow()); !allowed {
+		s.diag.ingestRateLimited.Add(1)
+		w.Header().Set("Retry-After", strconv.Itoa(waitSec))
+		safeError(w, http.StatusTooManyRequests, "rate_limited", "Rate limit exceeded", true)
+		return
+	}
 	if !jsonMedia(r.Header.Get("Content-Type")) {
+		s.diag.ingestRejected.Add(1)
 		safeError(w, http.StatusUnsupportedMediaType, "unsupported_media", "Unsupported media type", false)
 		return
 	}
 	body, err := readNativeBody(r)
 	if err != nil {
+		s.diag.ingestRejected.Add(1)
 		switch {
 		case errors.Is(err, errPayloadTooLarge):
 			safeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload too large", false)
@@ -38,18 +48,24 @@ func (s *Server) nativeIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	batch, err := model.ValidateNative(body)
 	if err != nil {
+		s.diag.ingestRejected.Add(1)
 		safeError(w, http.StatusBadRequest, "invalid_event", "Event validation failed", false)
 		return
 	}
-	result, err := s.store.CommitNative(r.Context(), model.Scope{WorkspaceID: demoWorkspace, SourceID: demoSource}, batch, len(body))
+	result, err := s.store.CommitNativeWithToken(r.Context(), scope, tokenHash, batch, len(body))
 	if err != nil {
 		switch {
+		case errors.Is(err, sqlite.ErrUnauthorized):
+			s.diag.authDenied.Add(1)
+			safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
 		case errors.Is(err, sqlite.ErrBusy):
 			w.Header().Set("Retry-After", "5")
 			safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
 		case errors.Is(err, sqlite.ErrConflict):
+			s.diag.ingestRejected.Add(1)
 			safeError(w, http.StatusConflict, "batch_conflict", "Batch conflict", false)
 		case errors.Is(err, model.ErrValidation):
+			s.diag.ingestRejected.Add(1)
 			safeError(w, http.StatusBadRequest, "invalid_event", "Event validation failed", false)
 		default:
 			w.Header().Set("Retry-After", "5")
@@ -62,6 +78,7 @@ func (s *Server) nativeIngest(w http.ResponseWriter, r *http.Request) {
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		return
 	}
+	s.diag.ingestAccepted.Add(int64(len(batch.Events)))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(result.Body)

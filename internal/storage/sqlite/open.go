@@ -24,8 +24,10 @@ type Store struct {
 	writer    *sql.DB
 	reader    *sql.DB
 	lock      *os.File
+	dbPath    string
 	sched     *writeSched
 	clock     atomic.Value // func() time.Time
+	authClock atomic.Value // func() time.Time
 	fault     atomic.Int32
 	closeOnce sync.Once
 	closeErr  error
@@ -43,8 +45,9 @@ func Open(path string) (*Store, error) {
 		return nil, ErrOpen
 	}
 
-	s := &Store{writer: w, lock: f}
+	s := &Store{writer: w, lock: f, dbPath: path}
 	s.clock.Store(func() time.Time { return time.Now() })
+	s.authClock.Store(func() time.Time { return time.Now() })
 	if err := s.migrate(context.Background()); err != nil {
 		s.Close()
 		return nil, ErrOpen
@@ -60,6 +63,10 @@ func Open(path string) (*Store, error) {
 		s.Close()
 		return nil, ErrOpen
 	}
+	if err := s.ensureAuthSchema(context.Background()); err != nil {
+		s.Close()
+		return nil, ErrOpen
+	}
 
 	r, err := connect(dsn, true)
 	if err != nil {
@@ -69,6 +76,10 @@ func Open(path string) (*Store, error) {
 	s.reader = r
 
 	if err := s.Probe(context.Background()); err != nil {
+		s.Close()
+		return nil, ErrOpen
+	}
+	if err := enforceSidecarPerms(s.dbPath); err != nil {
 		s.Close()
 		return nil, ErrOpen
 	}

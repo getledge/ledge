@@ -4,62 +4,155 @@ import (
 	"crypto/sha256"
 	"errors"
 	"net"
+	"net/http"
 	"net/url"
 	"sync"
-	"time"
+	"sync/atomic"
 
 	"example.invalid/hearthlog/internal/storage/sqlite"
 )
 
-type Server struct {
-	store       *sqlite.Store
-	readHash    [32]byte
-	writeHash   [32]byte
-	origin      string
-	host        string
-	mu          sync.Mutex
-	sessionHash [32]byte
-	sessionExp  time.Time
-	csrf        string
-	live        liveHub
+// OIDCConfig configures operator-chosen OIDC Authorization Code + PKCE identity.
+type OIDCConfig struct {
+	Issuer                string
+	ClientID              string
+	ClientSecret          string
+	Audience              string
+	RedirectURL           string
+	AuthorizationEndpoint string
+	TokenEndpoint         string
+	JWKSURL               string
+	DiscoveryURL          string
+	HTTPClient            *http.Client
 }
 
-func New(store *sqlite.Store, readToken, writeToken, origin string) (*Server, error) {
-	if len(readToken) < 32 || len(writeToken) < 32 {
-		return nil, errors.New("invalid token length")
-	}
-	if readToken == writeToken {
-		return nil, errors.New("tokens must differ")
-	}
+// Config configures a Hearthlog HTTP server. Remote (non-loopback) origins
+// strictly require TLS and OIDC identity; loopback synthetic tokens are
+// forbidden in remote mode.
+type Config struct {
+	Origin          string
+	TLS             bool
+	ReadToken       string
+	WriteToken      string
+	OIDC            *OIDCConfig
+	RateLimitPerSec float64
+	RateBurst       int
+}
 
-	u, err := url.Parse(origin)
-	if err != nil {
+type diagCounters struct {
+	ingestAccepted    atomic.Int64
+	ingestRejected    atomic.Int64
+	ingestDeduped     atomic.Int64
+	ingestRateLimited atomic.Int64
+	authDenied        atomic.Int64
+}
+
+type Server struct {
+	store     *sqlite.Store
+	hasLocal  bool
+	readHash  [32]byte
+	writeHash [32]byte
+	origin    string
+	host      string
+	isHTTPS   bool
+	oidc      *oidcClient
+	limiter   *rateLimiter
+	diag      diagCounters
+	mu        sync.Mutex
+	live      liveHub
+}
+
+// New constructs a loopback synthetic-mode Server, preserving Slice 02–07 usage.
+func New(store *sqlite.Store, readToken, writeToken, origin string) (*Server, error) {
+	return NewWithConfig(store, Config{
+		Origin:     origin,
+		ReadToken:  readToken,
+		WriteToken: writeToken,
+	})
+}
+
+// NewWithConfig constructs a Server and enforces the remote TLS + OIDC guard.
+func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
+	if store == nil {
+		return nil, errors.New("store required")
+	}
+	u, err := url.Parse(cfg.Origin)
+	if err != nil || u.Host == "" {
 		return nil, errors.New("invalid origin")
 	}
-	if u.Scheme != "http" {
-		return nil, errors.New("origin must be http")
-	}
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
-		return nil, errors.New("origin must be bare host:port")
+		return nil, errors.New("origin must be bare scheme://host[:port]")
 	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("origin scheme must be http or https")
+	}
+	isHTTPS := u.Scheme == "https"
 
-	host, port, err := net.SplitHostPort(u.Host)
-	if err != nil {
-		return nil, errors.New("origin must include port")
-	}
-	if port == "" {
-		return nil, errors.New("origin must include port")
-	}
+	host := u.Hostname()
+	port := u.Port()
 	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return nil, errors.New("origin must be loopback")
+	isLoopback := ip != nil && ip.IsLoopback()
+
+	if !isLoopback {
+		if !isHTTPS || !cfg.TLS {
+			return nil, errors.New("remote mode requires https origin and TLS")
+		}
+		if cfg.OIDC == nil {
+			return nil, errors.New("remote mode requires OIDC identity")
+		}
+		if cfg.ReadToken != "" || cfg.WriteToken != "" {
+			return nil, errors.New("synthetic loopback tokens forbidden in remote mode")
+		}
+	} else {
+		if !isHTTPS {
+			if port == "" {
+				return nil, errors.New("origin must include port")
+			}
+		} else if !cfg.TLS {
+			return nil, errors.New("https origin requires TLS")
+		}
 	}
 
-	return &Server{
-		store:     store,
-		readHash:  sha256.Sum256([]byte(readToken)),
-		writeHash: sha256.Sum256([]byte(writeToken)),
-		origin:    u.String(),
-		host:      u.Host,
-	}, nil
+	var srv Server
+	srv.store = store
+	srv.origin = u.String()
+	srv.host = u.Host
+	srv.isHTTPS = isHTTPS
+
+	rate := cfg.RateLimitPerSec
+	if rate <= 0 {
+		rate = defaultRatePerSec
+	}
+	burst := cfg.RateBurst
+	if burst <= 0 {
+		burst = defaultRateBurst
+	}
+	srv.limiter = newRateLimiter(rate, burst)
+
+	if cfg.OIDC != nil {
+		oc, err := newOIDCClient(*cfg.OIDC, srv.origin)
+		if err != nil {
+			return nil, err
+		}
+		srv.oidc = oc
+	}
+
+	if cfg.ReadToken != "" || cfg.WriteToken != "" {
+		if isHTTPS {
+			return nil, errors.New("synthetic tokens not allowed with https")
+		}
+		if len(cfg.ReadToken) < 32 || len(cfg.WriteToken) < 32 {
+			return nil, errors.New("invalid token length")
+		}
+		if cfg.ReadToken == cfg.WriteToken {
+			return nil, errors.New("tokens must differ")
+		}
+		srv.hasLocal = true
+		srv.readHash = sha256.Sum256([]byte(cfg.ReadToken))
+		srv.writeHash = sha256.Sum256([]byte(cfg.WriteToken))
+	} else if srv.oidc == nil {
+		return nil, errors.New("authentication required: configure OIDC or loopback tokens")
+	}
+
+	return &srv, nil
 }

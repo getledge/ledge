@@ -339,7 +339,9 @@ func mapReadErr(ctx context.Context, err error) error {
 		return nil
 	}
 	if errors.Is(err, ErrCursorExpired) || errors.Is(err, ErrCursorInvalid) || errors.Is(err, ErrCursorScope) ||
-		errors.Is(err, ErrTooBroad) || errors.Is(err, ErrStorage) || errors.Is(err, model.ErrValidation) || errors.Is(err, model.ErrUnsupportedPath) {
+		errors.Is(err, ErrTooBroad) || errors.Is(err, ErrStorage) || errors.Is(err, ErrUnauthorized) ||
+		errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) ||
+		errors.Is(err, model.ErrValidation) || errors.Is(err, model.ErrUnsupportedPath) {
 		return err
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

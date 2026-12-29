@@ -23,12 +23,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "strict-origin")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	if s.isHTTPS {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	}
 
 	if r.Host != s.host {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if r.URL.RawQuery != "" {
+	allowQuery := r.Method == http.MethodGet && r.URL.Path == "/auth/callback" && s.oidc != nil
+	if r.URL.RawQuery != "" && !allowQuery {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -66,6 +70,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.login(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/login":
 		s.login(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/auth/login":
+		s.oidcLogin(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/auth/callback":
+		s.oidcCallback(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/logout":
+		s.logoutPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/sources":
+		s.adminSourcesGET(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/admin/sources":
+		s.adminSourcesPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/diagnostics":
+		s.adminDiagnosticsGET(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/investigate":
 		s.investigateGET(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/investigate/search":

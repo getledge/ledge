@@ -2,7 +2,6 @@ package server
 
 import (
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"regexp"
@@ -69,7 +68,7 @@ type liveHub struct {
 	m  map[string]map[string]*liveSlot
 }
 
-func (h *liveHub) begin(ws, session, client string, now, pace time.Time, start bool) liveBegin {
+func (h *liveHub) begin(ws, session, client string, now, pace time.Time, start bool, isAlive func(string) bool) liveBegin {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.m == nil {
@@ -80,15 +79,21 @@ func (h *liveHub) begin(ws, session, client string, now, pace time.Time, start b
 		slots = map[string]*liveSlot{}
 		h.m[ws] = slots
 	}
-	// One process has one session. A replaced login must not keep the
-	// previous session's slots, or the same id is forbidden and a new id
-	// fills the cap until the TTL.
+	// Drop slots belonging to expired TTLs or revoked/expired sessions while
+	// preserving live slots held by other concurrently active sessions.
 	for id, slot := range slots {
-		if slot.session != session || (!slot.busy && now.Sub(slot.seen) > liveSlotTTL) {
+		if !slot.busy && now.Sub(slot.seen) > liveSlotTTL {
+			delete(slots, id)
+			continue
+		}
+		if slot.session != session && isAlive != nil && !isAlive(slot.session) {
 			delete(slots, id)
 		}
 	}
 	slot := slots[client]
+	if slot != nil && slot.session != session {
+		return liveBegin{status: http.StatusTooManyRequests}
+	}
 	if slot == nil {
 		if start {
 			evictOwnSlot(slots, session)
@@ -166,18 +171,22 @@ func (h *liveHub) stop(ws, session, client string) {
 	delete(slots, client)
 }
 
-func (s *Server) sessionKey() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var zero [32]byte
-	if s.sessionHash == zero {
-		return ""
+func (h *liveHub) dropSession(ws, session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	slots := h.m[ws]
+	if slots == nil {
+		return
 	}
-	return hex.EncodeToString(s.sessionHash[:])
+	for id, slot := range slots {
+		if slot.session == session {
+			delete(slots, id)
+		}
+	}
 }
 
 func (s *Server) livePOST(w http.ResponseWriter, r *http.Request) {
-	csrf, ok := s.liveAuth(w, r)
+	sess, ok := s.liveAuth(w, r)
 	if !ok {
 		return
 	}
@@ -194,7 +203,7 @@ func (s *Server) livePOST(w http.ResponseWriter, r *http.Request) {
 			s.liveFail(w, r, http.StatusBadRequest, "invalid", copyLiveInvalid)
 			return
 		}
-		s.live.stop(demoWorkspace, s.sessionKey(), client)
+		s.live.stop(sess.WorkspaceID, sess.SessionHash, client)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -236,8 +245,9 @@ func (s *Server) livePOST(w http.ResponseWriter, r *http.Request) {
 		s.liveFail(w, r, status, code, copyLiveInvalid)
 		return
 	}
-	session := s.sessionKey()
-	begun := s.live.begin(demoWorkspace, session, client, s.now(), paceNow(), intent == "start")
+	begun := s.live.begin(sess.WorkspaceID, sess.SessionHash, client, s.now(), paceNow(), intent == "start", func(sh string) bool {
+		return s.isSessionAlive(r.Context(), sh)
+	})
 	if begun.status == http.StatusTooManyRequests {
 		w.Header().Set("Retry-After", "5")
 		s.liveFail(w, r, http.StatusTooManyRequests, "throttled", copyLiveThrottled)
@@ -249,7 +259,7 @@ func (s *Server) livePOST(w http.ResponseWriter, r *http.Request) {
 	}
 	var behind bool
 	var asOfOut int64
-	defer func() { s.live.finish(demoWorkspace, session, client, behind, asOfOut) }()
+	defer func() { s.live.finish(sess.WorkspaceID, sess.SessionHash, client, behind, asOfOut) }()
 	if gate := liveGate.Load(); gate != nil && *gate != nil {
 		(*gate)()
 	}
@@ -263,22 +273,22 @@ func (s *Server) livePOST(w http.ResponseWriter, r *http.Request) {
 	}
 	switch intent {
 	case "start":
-		asOfOut = s.liveStart(w, r, csrf, gen)
+		asOfOut = s.liveStart(w, r, sess, gen)
 	case "resume":
-		behind, asOfOut = s.livePoll(w, r, csrf, gen, cur, filter, asOf)
+		behind, asOfOut = s.livePoll(w, r, sess, gen, cur, filter, asOf)
 	default:
-		behind, asOfOut = s.livePoll(w, r, csrf, gen, cur, filter, asOf)
+		behind, asOfOut = s.livePoll(w, r, sess, gen, cur, filter, asOf)
 	}
 }
 
-func (s *Server) liveStart(w http.ResponseWriter, r *http.Request, csrf, gen string) int64 {
+func (s *Server) liveStart(w http.ResponseWriter, r *http.Request, sess sqlite.Session, gen string) int64 {
 	asOf := s.now().UTC().UnixMicro()
-	cur, _, err := s.store.LiveTail(r.Context(), demoScope())
+	cur, _, err := s.store.LiveTail(r.Context(), scopeFor(sess))
 	if err != nil {
 		s.writeLiveStoreErr(w, r, err)
 		return 0
 	}
-	v := s.blankView(r, csrf)
+	v := s.blankView(r, sess)
 	v.LiveReceived = strconv.FormatInt(cur.ReceivedAt, 10)
 	v.LiveIngest = strconv.FormatInt(cur.IngestID, 10)
 	v.LiveAsOf = strconv.FormatInt(asOf, 10)
@@ -298,17 +308,17 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request, csrf, gen str
 	return asOf
 }
 
-func (s *Server) livePoll(w http.ResponseWriter, r *http.Request, csrf, gen string, cur sqlite.LiveCursor, filter sqlite.LiveFilter, asOf int64) (bool, int64) {
-	page, err := s.store.Poll(r.Context(), demoScope(), cur, filter, asOf)
+func (s *Server) livePoll(w http.ResponseWriter, r *http.Request, sess sqlite.Session, gen string, cur sqlite.LiveCursor, filter sqlite.LiveFilter, asOf int64) (bool, int64) {
+	page, err := s.store.Poll(r.Context(), scopeFor(sess), cur, filter, asOf)
 	if err != nil {
 		s.writeLiveStoreErr(w, r, err)
 		return false, 0
 	}
 	if page.Gap {
-		s.writeLiveGap(w, r, csrf, page)
+		s.writeLiveGap(w, r, sess, page)
 		return false, 0
 	}
-	v := s.blankView(r, csrf)
+	v := s.blankView(r, sess)
 	v.Rows = page.Rows
 	v.LiveReceived = strconv.FormatInt(page.Cursor.ReceivedAt, 10)
 	v.LiveIngest = strconv.FormatInt(page.Cursor.IngestID, 10)
@@ -319,7 +329,7 @@ func (s *Server) livePoll(w http.ResponseWriter, r *http.Request, csrf, gen stri
 	v.LiveStatus = copyLiveOn
 	v.Generation = gen
 	v.Sequence = "1"
-	s.attachCatalog(r, &v)
+	s.attachCatalog(r, sess.WorkspaceID, &v)
 	if r.Header.Get("HX-Request") != "true" {
 		v.Status = copyLiveNoJS
 		v.LiveStatus = copyLiveNoJS
@@ -344,13 +354,13 @@ func (s *Server) writeLiveStoreErr(w http.ResponseWriter, r *http.Request, err e
 	}
 }
 
-func (s *Server) writeLiveGap(w http.ResponseWriter, r *http.Request, csrf string, page sqlite.LivePage) {
+func (s *Server) writeLiveGap(w http.ResponseWriter, r *http.Request, sess sqlite.Session, page sqlite.LivePage) {
 	from, to := gapWindow(page.GapFrom, page.GapTo, s.now())
 	w.Header().Set("X-Live-Gap-From", from)
 	w.Header().Set("X-Live-Gap-To", to)
 	w.Header().Set("X-Live-Status", "gap")
 	if r.Header.Get("HX-Request") != "true" {
-		v := s.blankView(r, csrf)
+		v := s.blankView(r, sess)
 		v.Status = copyLiveGap
 		v.LiveStatus = copyLiveGap
 		v.LiveState = "gap"
@@ -487,32 +497,35 @@ func validLiveGen(g string) bool {
 	return true
 }
 
-func (s *Server) liveAuth(w http.ResponseWriter, r *http.Request) (string, bool) {
-	csrf, ok := s.readSession(r)
+func (s *Server) liveAuth(w http.ResponseWriter, r *http.Request) (sqlite.Session, bool) {
+	sess, ok := s.readSession(r)
 	if !ok {
+		s.diag.authDenied.Add(1)
 		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 	if r.Method != http.MethodPost {
 		safeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 	if r.Header.Get("Origin") != s.origin {
+		s.diag.authDenied.Add(1)
 		safeError(w, http.StatusForbidden, "forbidden", "Forbidden", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 	if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
 		safeError(w, http.StatusUnsupportedMediaType, "unsupported_media", "Unsupported media type", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
 		safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
-	if subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(csrf)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(sess.CSRF)) != 1 {
+		s.diag.authDenied.Add(1)
 		safeError(w, http.StatusForbidden, "forbidden", "Forbidden", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 	allowed := map[string]bool{
 		"csrf": true, "intent": true, "client": true, "live_gen": true,
@@ -525,14 +538,14 @@ func (s *Server) liveAuth(w http.ResponseWriter, r *http.Request) (string, bool)
 	for k := range r.PostForm {
 		if !allowed[k] {
 			safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-			return "", false
+			return sqlite.Session{}, false
 		}
 	}
 	for k, vals := range r.PostForm {
 		if len(vals) > 1 && !multi[k] {
 			safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-			return "", false
+			return sqlite.Session{}, false
 		}
 	}
-	return csrf, true
+	return sess, true
 }

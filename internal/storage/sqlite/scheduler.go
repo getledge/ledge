@@ -65,6 +65,12 @@ func (sc *writeSched) stop() {
 	<-sc.done
 }
 
+func (sc *writeSched) stats() (jobs int, nbytes int) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	return sc.queued, sc.queuedBytes
+}
+
 func (s *Store) writerLoop() {
 	defer close(s.sched.done)
 	for {

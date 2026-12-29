@@ -18,6 +18,8 @@ SQLite intentionally keeps a low-volume single-node MVP simple. PostgreSQL can b
 - [Investigation Flow](docs/ui/INVESTIGATION.md)
 
 ### Integration, Security, Operations & Readiness
+- [Journald & stdin log shipper (`ledge ship`)](docs/SHIPPER.md)
+- [Headless CLI client (`ledge query`, `tail`, `errors`, ...)](docs/CLI.md)
 - [Go slog SDK integration guide](docs/SDK.md) (`examples/slogservice`)
 - [Scoped OpenTelemetry Go logs guide](docs/OTLP.md) (`examples/otlpservice`)
 - [Identity, workspace scope, and source lifecycle (OIDC/TLS/RBAC)](docs/AUTH.md)

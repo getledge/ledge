@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -81,7 +83,7 @@ func writeCanonicalAttribute(buf *bytes.Buffer, raw json.RawMessage) error {
 	if err := writeCanonicalValue(buf, dec); err != nil {
 		return err
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return ErrValidation
 	}
 	return nil

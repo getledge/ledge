@@ -108,18 +108,27 @@ func (s *Server) writeSessionErr(w http.ResponseWriter, r *http.Request, err err
 	}
 }
 
-func (s *Server) isSessionAlive(ctx context.Context, sessionHash string) bool {
+// checkSessionAlive returns (true, nil) if the session is live and allowed in
+// the current server mode, (false, sqlite.ErrUnauthorized) if confirmed
+// missing/revoked/expired/disallowed, or (false, err) on transient storage or
+// timeout errors.
+func (s *Server) checkSessionAlive(ctx context.Context, sessionHash string) (bool, error) {
 	sess, err := s.store.GetSession(ctx, sessionHash)
 	if err != nil {
-		return false
+		return false, err
 	}
 	if sess.Issuer == "local" && !s.hasLocal {
-		return false
+		return false, sqlite.ErrUnauthorized
 	}
 	if sess.Issuer != "local" && s.oidc == nil {
-		return false
+		return false, sqlite.ErrUnauthorized
 	}
-	return true
+	return true, nil
+}
+
+func (s *Server) isSessionAlive(ctx context.Context, sessionHash string) bool {
+	alive, err := s.checkSessionAlive(ctx, sessionHash)
+	return err == nil && alive
 }
 
 func (s *Server) createSession(ctx context.Context, workspaceID, role, issuer, subject string, revokePrev bool) (string, error) {
@@ -193,24 +202,48 @@ func (s *Server) verifyWrite(token string) bool {
 // authenticateWrite resolves a write-only Bearer token to its bound
 // (workspace_id, source_id). DB-stored hashed source tokens are checked first;
 // synthetic loopback write.token is only honored when local mode is enabled.
-func (s *Server) authenticateWrite(r *http.Request) (model.Scope, string, bool) {
+// Missing, malformed, unknown, revoked, or expired tokens return
+// sqlite.ErrUnauthorized; transient reader/storage/timeout errors are returned
+// directly so callers map them to retryable HTTP 503 instead of 401.
+func (s *Server) authenticateWrite(r *http.Request) (model.Scope, string, error) {
 	auth := r.Header.Get("Authorization")
 	if len(auth) < 8 || auth[:7] != "Bearer " {
-		return model.Scope{}, "", false
+		return model.Scope{}, "", sqlite.ErrUnauthorized
 	}
 	tok := auth[7:]
 	if len(tok) != 64 {
-		return model.Scope{}, "", false
+		return model.Scope{}, "", sqlite.ErrUnauthorized
 	}
 	if _, err := hex.DecodeString(tok); err != nil {
-		return model.Scope{}, "", false
+		return model.Scope{}, "", sqlite.ErrUnauthorized
 	}
 	hash := sha256Hex(tok)
-	if scope, err := s.store.AuthenticateSourceToken(r.Context(), hash); err == nil {
-		return scope, hash, true
+	scope, err := s.store.AuthenticateSourceToken(r.Context(), hash)
+	if err == nil {
+		return scope, hash, nil
+	}
+	if !errors.Is(err, sqlite.ErrUnauthorized) {
+		return model.Scope{}, "", err
 	}
 	if s.verifyWrite(tok) {
-		return model.Scope{WorkspaceID: demoWorkspace, SourceID: demoSource}, "", true
+		return model.Scope{WorkspaceID: demoWorkspace, SourceID: demoSource}, "", nil
 	}
-	return model.Scope{}, "", false
+	return model.Scope{}, "", sqlite.ErrUnauthorized
+}
+
+func (s *Server) writeIngestAuthErr(w http.ResponseWriter, err error, skeleton bool) {
+	writeErr := safeError
+	if skeleton {
+		writeErr = skeletonError
+	}
+	if errors.Is(err, sqlite.ErrUnauthorized) {
+		s.diag.authDenied.Add(1)
+		writeErr(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
+		return
+	}
+	if errors.Is(err, sqlite.ErrDiskGuard) || errors.Is(err, sqlite.ErrStoragePressure) {
+		s.diag.storagePressureRejected.Add(1)
+	}
+	w.Header().Set("Retry-After", "5")
+	writeErr(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 }

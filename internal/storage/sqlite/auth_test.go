@@ -333,3 +333,110 @@ func TestTwoWorkspacePooledReaderIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWorkspaceSourceAndTokenLimits(t *testing.T) {
+	store, _ := freshStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+	store.SetAuthClock(func() time.Time { return now })
+
+	// Create sources up to MaxSourcesPerWorkspace in ws_cap_test.
+	for i := 0; i < MaxSourcesPerWorkspace; i++ {
+		srcID := fmt.Sprintf("src_cap_%04d", i)
+		tokID := fmt.Sprintf("tok_cap_%04d", i)
+		tokHash := shaHex(fmt.Sprintf("cap-token-%04d", i))
+		if err := store.CreateSourceWithToken(ctx, "ws_cap_test", srcID, "svc", "prod", tokID, tokHash, ""); err != nil {
+			t.Fatalf("create source #%d: %v", i, err)
+		}
+	}
+	// Exceeding MaxSourcesPerWorkspace fails with ErrSourceLimit.
+	if err := store.CreateSourceWithToken(ctx, "ws_cap_test", "src_cap_over", "svc", "prod", "tok_cap_over", shaHex("over"), ""); !errors.Is(err, ErrSourceLimit) {
+		t.Fatalf("over source limit: got %v want ErrSourceLimit", err)
+	}
+	// Another workspace is unaffected by ws_cap_test's cap.
+	if err := store.CreateSourceWithToken(ctx, "ws_cap_other", "src_other_0", "svc", "prod", "tok_other_0", shaHex("other-0"), ""); err != nil {
+		t.Fatalf("other workspace create: %v", err)
+	}
+
+	// Rotate tokens on src_other_0 up to MaxTokensPerSource (1 initial + 63 rotations = 64).
+	for i := 1; i < MaxTokensPerSource; i++ {
+		tokID := fmt.Sprintf("tok_rot_%04d", i)
+		tokHash := shaHex(fmt.Sprintf("rot-token-%04d", i))
+		if err := store.RotateSourceToken(ctx, "ws_cap_other", "src_other_0", tokID, tokHash, "rot", nil); err != nil {
+			t.Fatalf("rotate #%d: %v", i, err)
+		}
+	}
+	// 65th token fails with ErrTokenLimit.
+	if err := store.RotateSourceToken(ctx, "ws_cap_other", "src_other_0", "tok_rot_over", shaHex("rot-over"), "over", nil); !errors.Is(err, ErrTokenLimit) {
+		t.Fatalf("over token limit: got %v want ErrTokenLimit", err)
+	}
+
+	// Revoke one token, advance clock past 24h grace, and confirm opportunistic prune allows rotation again.
+	if err := store.RevokeSourceToken(ctx, "ws_cap_other", "tok_other_0"); err != nil {
+		t.Fatalf("revoke old token: %v", err)
+	}
+	// Within 24h grace it is NOT pruned yet.
+	store.SetAuthClock(func() time.Time { return now.Add(23 * time.Hour) })
+	if err := store.RotateSourceToken(ctx, "ws_cap_other", "src_other_0", "tok_rot_early", shaHex("rot-early"), "early", nil); !errors.Is(err, ErrTokenLimit) {
+		t.Fatalf("within 24h grace: got %v want ErrTokenLimit", err)
+	}
+	// Past 24h grace it IS pruned and rotation succeeds.
+	store.SetAuthClock(func() time.Time { return now.Add(25 * time.Hour) })
+	if err := store.RotateSourceToken(ctx, "ws_cap_other", "src_other_0", "tok_rot_after", shaHex("rot-after"), "after", nil); err != nil {
+		t.Fatalf("after 24h prune: %v", err)
+	}
+}
+
+func TestSkeletonCommitWithTokenQueuedRevocation(t *testing.T) {
+	store, _ := freshStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+	store.SetAuthClock(func() time.Time { return now })
+
+	tokHash := shaHex("skel-write-tok-1")
+	if err := store.CreateSourceWithToken(ctx, "ws_demo_a", "src_skel_rev", "demo-skel", "staging", "tok_skel_1", tokHash, "skel"); err != nil {
+		t.Fatal(err)
+	}
+	scope := model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_skel_rev"}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = store.SubmitMaintenance(ctx, 1, func(ctx context.Context) error {
+			close(entered)
+			<-release
+			_, err := store.writer.ExecContext(ctx,
+				`UPDATE source_tokens SET revoked_at = ? WHERE workspace_id = 'ws_demo_a' AND token_id = 'tok_skel_1'`,
+				store.authNow().UTC().UnixMicro())
+			return err
+		})
+	}()
+	<-entered
+
+	b := model.Batch{
+		Version: model.SkeletonVersion,
+		BatchID: "00000000-0000-4000-8000-000000000901",
+		Events: []model.Event{{
+			EventID:         "00000000-0000-4000-8000-000000000902",
+			EventTime:       now.Format(time.RFC3339Nano),
+			EventTimeMicros: now.UnixMicro(),
+			SeverityNumber:  9,
+			SeverityText:    "INFO",
+			Message:         "skeleton queued after revoke",
+			Attributes:      json.RawMessage(`{}`),
+		}},
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := store.CommitWithToken(ctx, scope, tokHash, b, 256)
+		done <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+
+	if err := <-done; !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("queued skeleton commit after revoke: got %v want ErrUnauthorized", err)
+	}
+}

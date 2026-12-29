@@ -16,12 +16,18 @@ const (
 	RoleOperator = "operator"
 
 	maxPendingOIDCStates = 256
+
+	MaxSourcesPerWorkspace = 256
+	MaxTokensPerSource     = 64
+	tokenPruneGrace        = 24 * time.Hour
 )
 
 var (
 	ErrUnauthorized = errors.New("unauthorized")
 	ErrForbidden    = errors.New("forbidden")
 	ErrSourceExists = errors.New("source already exists")
+	ErrSourceLimit  = errors.New("source limit reached")
+	ErrTokenLimit   = errors.New("source token limit reached")
 
 	idRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 )
@@ -513,6 +519,13 @@ func (s *Store) CreateSourceWithToken(ctx context.Context, workspaceID, sourceID
 		if exists > 0 {
 			return ErrSourceExists
 		}
+		var wsCount int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sources WHERE workspace_id = ?`, workspaceID).Scan(&wsCount); err != nil {
+			return err
+		}
+		if wsCount >= MaxSourcesPerWorkspace {
+			return ErrSourceLimit
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO sources(workspace_id, source_id, service, environment, revoked_at) VALUES(?,?,?,?,NULL)`,
 			workspaceID, sourceID, service, environment,
@@ -561,6 +574,28 @@ func (s *Store) RotateSourceToken(ctx context.Context, workspaceID, sourceID, ne
 		}
 		if exists != 1 {
 			return ErrNotFound
+		}
+		// Opportunistically prune tokens revoked or expired more than 24h ago
+		// before enforcing the per-source token cap.
+		pruneBefore := now - int64(tokenPruneGrace/time.Microsecond)
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM source_tokens
+			 WHERE workspace_id = ? AND source_id = ?
+			   AND ((revoked_at IS NOT NULL AND revoked_at <= ?)
+			     OR (expires_at IS NOT NULL AND expires_at <= ?))`,
+			workspaceID, sourceID, pruneBefore, pruneBefore,
+		); err != nil {
+			return err
+		}
+		var tokCount int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM source_tokens WHERE workspace_id = ? AND source_id = ?`,
+			workspaceID, sourceID,
+		).Scan(&tokCount); err != nil {
+			return err
+		}
+		if tokCount >= MaxTokensPerSource {
+			return ErrTokenLimit
 		}
 		if overlapExpiry != nil {
 			if _, err := tx.ExecContext(ctx,

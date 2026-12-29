@@ -49,19 +49,47 @@ type diagCounters struct {
 }
 
 type Server struct {
-	store       *sqlite.Store
-	hasLocal    bool
-	readHash    [32]byte
-	writeHash   [32]byte
-	origin      string
-	host        string
-	isHTTPS     bool
-	oidc        *oidcClient
-	limiter     *rateLimiter
-	authLimiter *rateLimiter
-	diag        diagCounters
-	mu          sync.Mutex
-	live        liveHub
+	store        *sqlite.Store
+	hasLocal     bool
+	readHash     [32]byte
+	writeHash    [32]byte
+	origin       string
+	host         string
+	isHTTPS      bool
+	oidc         *oidcClient
+	limiter      *rateLimiter
+	authLimiter  *rateLimiter
+	semIngest    chan struct{}
+	semUI        chan struct{}
+	semPublic    chan struct{}
+	diag         diagCounters
+	diagMu       sync.Mutex
+	wsDiags      map[string]*diagCounters
+	diagOverflow diagCounters
+	mu           sync.Mutex
+	live         liveHub
+}
+
+const maxDiagWorkspaces = 1024
+
+func (s *Server) wsDiag(workspaceID string) *diagCounters {
+	if workspaceID == "" {
+		return &s.diag
+	}
+	s.diagMu.Lock()
+	defer s.diagMu.Unlock()
+	if s.wsDiags == nil {
+		s.wsDiags = make(map[string]*diagCounters)
+	}
+	if d, ok := s.wsDiags[workspaceID]; ok {
+		return d
+	}
+	if len(s.wsDiags) >= maxDiagWorkspaces {
+		return &s.diagOverflow
+	}
+	d := &diagCounters{}
+	s.wsDiags[workspaceID] = d
+	return d
 }
 
 // New constructs a loopback synthetic-mode Server, preserving Slice 02–07 usage.
@@ -131,6 +159,10 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 	}
 	srv.limiter = newRateLimiter(rate, burst)
 	srv.authLimiter = newRateLimiter(defaultAuthRatePerSec, defaultAuthRateBurst)
+	srv.semIngest = make(chan struct{}, maxConcurrentIngest)
+	srv.semUI = make(chan struct{}, maxConcurrentUI)
+	srv.semPublic = make(chan struct{}, maxConcurrentPublic)
+	srv.wsDiags = make(map[string]*diagCounters)
 
 	if cfg.OIDC != nil {
 		oc, err := newOIDCClient(*cfg.OIDC, srv.origin)

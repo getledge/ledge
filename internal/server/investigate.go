@@ -334,6 +334,11 @@ func (s *Server) renderFiltersForm(w http.ResponseWriter, r *http.Request, sess 
 }
 
 func (s *Server) saveView(w http.ResponseWriter, r *http.Request, sess sqlite.Session, f uiForm) {
+	if sess.Role != sqlite.RoleOperator {
+		s.diag.authDenied.Add(1)
+		safeError(w, http.StatusForbidden, "forbidden", "Forbidden", false)
+		return
+	}
 	if _, ok := relativePresets[f.Preset]; !ok {
 		s.renderEditor(w, r, sess, f, copySaveRelative)
 		return
@@ -373,6 +378,11 @@ func (s *Server) saveView(w http.ResponseWriter, r *http.Request, sess sqlite.Se
 }
 
 func (s *Server) deleteView(w http.ResponseWriter, r *http.Request, sess sqlite.Session, f uiForm) {
+	if sess.Role != sqlite.RoleOperator {
+		s.diag.authDenied.Add(1)
+		safeError(w, http.StatusForbidden, "forbidden", "Forbidden", false)
+		return
+	}
 	if !viewNameRe.MatchString(f.ViewName) {
 		s.fail(w, r, sess, f, http.StatusBadRequest, "invalid_query", copyInvalid)
 		return
@@ -528,7 +538,7 @@ func (s *Server) ensureSlots(v *view) {
 	}
 }
 
-func (s *Server) attachCatalog(r *http.Request, workspaceID string, v *view) {
+func (s *Server) attachSources(r *http.Request, workspaceID string, v *view) {
 	sources, err := s.store.ListSources(r.Context(), workspaceID)
 	if err == nil {
 		v.SourcesOK = true
@@ -536,6 +546,10 @@ func (s *Server) attachCatalog(r *http.Request, workspaceID string, v *view) {
 			v.Sources = append(v.Sources, sourceInfo{ID: src.ID, Service: src.Service, Environment: src.Environment})
 		}
 	}
+}
+
+func (s *Server) attachCatalog(r *http.Request, workspaceID string, v *view) {
+	s.attachSources(r, workspaceID, v)
 	views, err := s.store.ListViews(r.Context(), workspaceID)
 	if err == nil {
 		for _, sv := range views {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -49,16 +50,30 @@ func TestJSONCharsetAccepted(t *testing.T) {
 }
 
 // The HTTP concurrency cap and the writer queue are separate. This test fills
-// only the HTTP cap; the writer queue is empty and still never sees the body.
+// only the per-Server ingest HTTP cap; the writer queue is empty and still never sees the body.
 func TestHTTPLimitSeparateFromWriterQueue(t *testing.T) {
 	if httpTimeout != 5*time.Second {
 		t.Fatal(httpTimeout)
 	}
-	store, ts, _, writeTok, _ := newTestApp(t)
+	store := openTempStore(t)
+	readTok := randHex(t, 32)
+	writeTok := randHex(t, 32)
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("unexpected")
+	}))
+	origin := "http://" + ts.Listener.Addr().String()
+	srv, err := New(store, readTok, writeTok, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.Config.Handler = srv
+	ts.Start()
+	t.Cleanup(ts.Close)
+
 	n := 0
-	for n < maxConcurrent {
+	for n < cap(srv.semIngest) {
 		select {
-		case sem64 <- struct{}{}:
+		case srv.semIngest <- struct{}{}:
 			n++
 		default:
 			t.Fatalf("semaphore filled %d", n)
@@ -66,7 +81,7 @@ func TestHTTPLimitSeparateFromWriterQueue(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		for i := 0; i < n; i++ {
-			<-sem64
+			<-srv.semIngest
 		}
 	})
 	body := nativeBody(t, "00000000-0000-4000-8000-0000000000d1", 1, "limit synthetic")

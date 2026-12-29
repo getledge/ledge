@@ -25,7 +25,8 @@ const (
 var errKilled = errors.New("killed")
 
 type nativeResult struct {
-	Body []byte
+	Body    []byte
+	Deduped bool
 }
 
 // CommitNative admits one native batch onto the single writer and commits it
@@ -56,7 +57,9 @@ func (s *Store) CommitNativeWithToken(ctx context.Context, scope model.Scope, to
 	if err != nil {
 		return nativeResult{}, err
 	}
-	s.noteWriteCommit()
+	if !out.Deduped {
+		s.noteWriteCommit()
+	}
 	return out, nil
 }
 
@@ -158,7 +161,7 @@ func (s *Store) commitNativeOnce(ctx context.Context, scope model.Scope, tokenHa
 	if err == nil {
 		if now.Before(time.UnixMicro(until).UTC()) {
 			if subtle.ConstantTimeCompare([]byte(gotHash), []byte(hashHex)) == 1 {
-				return nativeResult{Body: []byte(stored)}, nil
+				return nativeResult{Body: []byte(stored), Deduped: true}, nil
 			}
 			return nativeResult{}, ErrConflict
 		}

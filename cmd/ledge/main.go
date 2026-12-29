@@ -80,6 +80,7 @@ func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err err
 }
 
 func main() {
+	syscall.Umask(0o077)
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "version", "-version", "--version":

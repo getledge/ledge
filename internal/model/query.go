@@ -179,11 +179,7 @@ func validateEq(p *Predicate) error {
 		if err := dec.Decode(&s); err != nil || !utf8.ValidString(s) {
 			return ErrValidation
 		}
-		if dec.More() {
-			return ErrValidation
-		}
-		var extra any
-		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 			return ErrValidation
 		}
 		raw, err := json.Marshal(s)
@@ -204,7 +200,7 @@ func signedInteger(raw []byte) (int64, bool) {
 	if err := dec.Decode(&v); err != nil {
 		return 0, false
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return 0, false
 	}
 	num, ok := v.(json.Number)
@@ -229,7 +225,7 @@ func finiteReal(raw []byte) (float64, bool) {
 	if err := dec.Decode(&v); err != nil {
 		return 0, false
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return 0, false
 	}
 	num, ok := v.(json.Number)

@@ -31,6 +31,7 @@ type cliConfig struct {
 	tlsCert            string
 	tlsKey             string
 	trustTLSProxy      bool
+	ownerAuth          bool
 	oidcIssuer         string
 	oidcClientID       string
 	oidcSecretFile     string
@@ -64,6 +65,10 @@ func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err err
 	if useTLS && (cfg.tlsCert == "" || cfg.tlsKey == "") {
 		return false, false, errors.New("both tls-cert and tls-key are required")
 	}
+	hasOIDC := cfg.oidcIssuer != "" && cfg.oidcClientID != ""
+	if cfg.oidcIssuer != "" && cfg.oidcClientID == "" || cfg.oidcIssuer == "" && cfg.oidcClientID != "" {
+		return false, false, errors.New("both -oidc-issuer and -oidc-client-id are required")
+	}
 	if cfg.trustTLSProxy {
 		if !isLoopback {
 			return false, false, errors.New("-trust-tls-proxy requires a loopback -listen address")
@@ -74,8 +79,8 @@ func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err err
 		if cfg.origin == "" || !strings.HasPrefix(cfg.origin, "https://") {
 			return false, false, errors.New("-trust-tls-proxy requires an https:// -origin")
 		}
-		if cfg.oidcIssuer == "" || cfg.oidcClientID == "" {
-			return false, false, errors.New("-trust-tls-proxy requires OIDC (-oidc-issuer and -oidc-client-id)")
+		if !hasOIDC && !cfg.ownerAuth {
+			return false, false, errors.New("-trust-tls-proxy requires -owner-auth or OIDC (-oidc-issuer and -oidc-client-id)")
 		}
 	}
 	if !isLoopback {
@@ -85,12 +90,9 @@ func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err err
 		if cfg.origin == "" || !strings.HasPrefix(cfg.origin, "https://") {
 			return false, false, errors.New("remote listen requires https -origin")
 		}
-		if cfg.oidcIssuer == "" || cfg.oidcClientID == "" {
-			return false, false, errors.New("remote listen requires OIDC (-oidc-issuer and -oidc-client-id)")
+		if !hasOIDC && !cfg.ownerAuth {
+			return false, false, errors.New("remote listen requires -owner-auth or OIDC (-oidc-issuer and -oidc-client-id)")
 		}
-	}
-	if cfg.oidcIssuer != "" && cfg.oidcClientID == "" || cfg.oidcIssuer == "" && cfg.oidcClientID != "" {
-		return false, false, errors.New("both -oidc-issuer and -oidc-client-id are required")
 	}
 	return isLoopback, useTLS, nil
 }
@@ -124,6 +126,12 @@ func dispatchSubcommand(ctx context.Context, args []string, stdout, stderr io.Wr
 	case "restore":
 		if err := runRestoreCLI(args[1:], stdout); err != nil {
 			slog.Error("restore failed", "err", err.Error())
+			return true, 1
+		}
+		return true, 0
+	case "setup-owner":
+		if err := runSetupOwnerCLI(args[1:], stdout); err != nil {
+			slog.Error("setup-owner failed", "err", err.Error())
 			return true, 1
 		}
 		return true, 0
@@ -256,6 +264,82 @@ func runRestoreCLI(args []string, stdout io.Writer) error {
 	return enc.Encode(rep)
 }
 
+func runSetupOwnerCLI(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("setup-owner", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var (
+		stateDir      string
+		username      string
+		workspace     string
+		origin        string
+		resetPasskeys bool
+	)
+	fs.StringVar(&stateDir, "state", "", "absolute private 0700 state directory containing ledge.db")
+	fs.StringVar(&username, "username", "", "owner username")
+	fs.StringVar(&workspace, "workspace", "ws_prod", "workspace ID")
+	fs.StringVar(&origin, "origin", "", "public origin URL (e.g., https://logs.example.com) for printing the setup link")
+	fs.BoolVar(&resetPasskeys, "reset-passkeys", false, "clear existing passkeys and active owner sessions before issuing a new setup link")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if stateDir == "" || !filepath.IsAbs(stateDir) {
+		return errors.New("-state must be an absolute path")
+	}
+	if !sqlite.IsValidOwnerUsername(username) {
+		return errors.New("invalid -username")
+	}
+	if !sqlite.IsValidIdentifier(workspace) {
+		return errors.New("invalid -workspace")
+	}
+
+	abs, err := filepath.Abs(stateDir)
+	if err != nil {
+		return errors.New("invalid state path")
+	}
+	if fi, err := os.Lstat(abs); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			return errors.New("state directory must be a non-symlink 0700 directory")
+		}
+	} else if os.IsNotExist(err) {
+		if err := os.MkdirAll(abs, 0o700); err != nil {
+			return err
+		}
+	} else {
+		return err
+	}
+
+	store, err := sqlite.Open(filepath.Join(abs, "ledge.db"))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tok, err := store.EnsureOwnerAndCreateSetupLink(ctx, username, workspace, resetPasskeys)
+	if err != nil {
+		return err
+	}
+
+	setupPath := "/setup/" + tok
+	setupURL := setupPath
+	if o := strings.TrimRight(strings.TrimSpace(origin), "/"); o != "" {
+		setupURL = o + setupPath
+	}
+	out := map[string]any{
+		"status":         "ok",
+		"username":       username,
+		"workspace_id":   workspace,
+		"reset_passkeys": resetPasskeys,
+		"expires_in":     "15m",
+		"setup_path":     setupPath,
+		"setup_url":      setupURL,
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
+}
+
 func parseServeFlags(args []string, errHandling flag.ErrorHandling) (cliConfig, bool, error) {
 	var cfg cliConfig
 	var showVersion bool
@@ -266,7 +350,8 @@ func parseServeFlags(args []string, errHandling flag.ErrorHandling) (cliConfig, 
 	fs.StringVar(&cfg.origin, "origin", "", "public origin (defaults to http://<listen> on loopback)")
 	fs.StringVar(&cfg.tlsCert, "tls-cert", "", "TLS certificate file path")
 	fs.StringVar(&cfg.tlsKey, "tls-key", "", "TLS private key file path")
-	fs.BoolVar(&cfg.trustTLSProxy, "trust-tls-proxy", false, "trust local loopback reverse proxy for TLS termination (requires loopback -listen, https -origin, and OIDC)")
+	fs.BoolVar(&cfg.trustTLSProxy, "trust-tls-proxy", false, "trust local loopback reverse proxy for TLS termination (requires loopback -listen, https -origin, and -owner-auth or OIDC)")
+	fs.BoolVar(&cfg.ownerAuth, "owner-auth", false, "enable built-in owner password + WebAuthn passkey 2FA sign-in")
 	fs.StringVar(&cfg.oidcIssuer, "oidc-issuer", "", "OIDC issuer https URL")
 	fs.StringVar(&cfg.oidcClientID, "oidc-client-id", "", "OIDC client ID")
 	fs.StringVar(&cfg.oidcSecretFile, "oidc-client-secret-file", "", "optional 0600 file containing OIDC client secret")
@@ -355,6 +440,7 @@ func runServe(args []string) {
 		Origin:        cfg.origin,
 		TLS:           useTLS,
 		TrustTLSProxy: cfg.trustTLSProxy,
+		OwnerAuth:     cfg.ownerAuth,
 	}
 	if srvCfg.Origin == "" {
 		scheme := "http://"
@@ -397,7 +483,7 @@ func runServe(args []string) {
 		}
 	}
 
-	if isLoopback && !useTLS && !cfg.trustTLSProxy && srvCfg.OIDC == nil {
+	if isLoopback && !useTLS && !cfg.trustTLSProxy && !cfg.ownerAuth && srvCfg.OIDC == nil {
 		readTok, err := loadOrCreateToken(filepath.Join(abs, "read.token"))
 		if err != nil {
 			fatal("read token")

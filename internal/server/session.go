@@ -18,7 +18,19 @@ const (
 	sessionCookie     = "ledge_session"
 	hostSessionCookie = "__Host-ledge_session"
 	sessionTTL        = 15 * time.Minute
+	ownerSessionTTL   = 12 * time.Hour
 )
+
+func (s *Server) sessionIssuerAllowed(issuer string) bool {
+	switch issuer {
+	case "local":
+		return s.hasLocal
+	case "owner":
+		return s.hasOwnerAuth
+	default:
+		return s.oidc != nil
+	}
+}
 
 func (s *Server) sessionCookieName() string {
 	if s.isHTTPS {
@@ -68,10 +80,7 @@ func (s *Server) readSession(r *http.Request) (sqlite.Session, error) {
 	if err != nil {
 		return sqlite.Session{}, err
 	}
-	if sess.Issuer == "local" && !s.hasLocal {
-		return sqlite.Session{}, sqlite.ErrUnauthorized
-	}
-	if sess.Issuer != "local" && s.oidc == nil {
+	if !s.sessionIssuerAllowed(sess.Issuer) {
 		return sqlite.Session{}, sqlite.ErrUnauthorized
 	}
 	return sess, nil
@@ -117,10 +126,7 @@ func (s *Server) checkSessionAlive(ctx context.Context, sessionHash string) (boo
 	if err != nil {
 		return false, err
 	}
-	if sess.Issuer == "local" && !s.hasLocal {
-		return false, sqlite.ErrUnauthorized
-	}
-	if sess.Issuer != "local" && s.oidc == nil {
+	if !s.sessionIssuerAllowed(sess.Issuer) {
 		return false, sqlite.ErrUnauthorized
 	}
 	return true, nil
@@ -145,6 +151,10 @@ func (s *Server) createSession(ctx context.Context, workspaceID, role, issuer, s
 	csrf := hex.EncodeToString(csrfBytes)
 
 	now := s.store.AuthNow().UTC()
+	ttl := sessionTTL
+	if issuer == "owner" {
+		ttl = ownerSessionTTL
+	}
 	sess := sqlite.Session{
 		SessionHash: sha256Hex(raw),
 		WorkspaceID: workspaceID,
@@ -153,7 +163,7 @@ func (s *Server) createSession(ctx context.Context, workspaceID, role, issuer, s
 		Subject:     subject,
 		CSRF:        csrf,
 		CreatedAt:   now.UnixMicro(),
-		ExpiresAt:   now.Add(sessionTTL).UnixMicro(),
+		ExpiresAt:   now.Add(ttl).UnixMicro(),
 	}
 	if err := s.store.CreateSession(ctx, sess, revokePrev); err != nil {
 		return "", err
@@ -162,6 +172,10 @@ func (s *Server) createSession(ctx context.Context, workspaceID, role, issuer, s
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, raw string) {
+	s.setSessionCookieTTL(w, raw, sessionTTL)
+}
+
+func (s *Server) setSessionCookieTTL(w http.ResponseWriter, raw string, ttl time.Duration) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.sessionCookieName(),
 		Value:    raw,
@@ -169,7 +183,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, raw string) {
 		HttpOnly: true,
 		Secure:   s.isHTTPS,
 		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(sessionTTL.Seconds()),
+		MaxAge:   int(ttl.Seconds()),
 	})
 }
 

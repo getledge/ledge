@@ -23,6 +23,7 @@ type errorsView struct {
 	WorkspaceID    string
 	Subject        string
 	IsOperator     bool
+	IsOwner        bool
 	Sources        []sourceInfo
 	StatusFilter   string
 	SourceFilter   string
@@ -248,6 +249,7 @@ func (s *Server) buildErrorsViewBase(r *http.Request, sess sqlite.Session, statu
 		WorkspaceID:  sess.WorkspaceID,
 		Subject:      sess.Subject,
 		IsOperator:   sess.Role == sqlite.RoleOperator,
+		IsOwner:      sess.Issuer == "owner",
 		StatusFilter: statusFilter,
 		SourceFilter: sourceFilter,
 		Detail:       detail,

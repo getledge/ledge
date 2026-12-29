@@ -30,6 +30,7 @@ type cursorBody struct {
 	From    string            `json:"from"`
 	To      string            `json:"to"`
 	Sev     int               `json:"sev"`
+	TraceID string            `json:"trace_id,omitempty"`
 	Terms   []string          `json:"terms"`
 	Preds   []model.Predicate `json:"preds"`
 	Limit   int               `json:"limit"`
@@ -80,7 +81,7 @@ func openCursor(key []byte, token string) (cursorBody, error) {
 }
 
 func filtersMatch(q model.Query, b cursorBody) bool {
-	if q.From != b.From || q.To != b.To || q.MinSeverity != b.Sev || q.Limit != b.Limit {
+	if q.From != b.From || q.To != b.To || q.MinSeverity != b.Sev || q.TraceID != b.TraceID || q.Limit != b.Limit {
 		return false
 	}
 	if !stringSliceEq(q.Sources, b.Sources) || !stringSliceEq(q.Terms, b.Terms) {

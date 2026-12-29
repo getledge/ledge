@@ -13,6 +13,24 @@
 <dt>Received</dt><dd>{{formatUTC .Detail.ReceivedAt "2006-01-02 15:04:05.000000"}} UTC</dd>
 <dt>Severity</dt><dd>{{.Detail.SeverityText}} ({{.Detail.SeverityNumber}})</dd>
 <dt>Source</dt><dd>{{srcLabel .Sources .Detail.SourceID}}</dd>
+{{if .Detail.TraceID}}
+<dt>Trace ID</dt><dd class="trace-meta"><code>{{.Detail.TraceID}}</code>
+<form method="POST" action="/investigate/search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="preset" value="custom">
+<input type="hidden" name="from" value="{{.Query.From}}">
+<input type="hidden" name="to" value="{{.Query.To}}">
+<input type="hidden" name="severity" value="1">
+<input type="hidden" name="trace_id" value="{{.Detail.TraceID}}">
+<input type="hidden" name="generation" value="{{.Generation}}">
+<input type="hidden" name="sequence" value="{{.Sequence}}">
+<button type="submit" id="btn-filter-trace">Filter by trace</button>
+</form>
+</dd>
+{{end}}
+{{if .Detail.SpanID}}
+<dt>Span ID</dt><dd><code>{{.Detail.SpanID}}</code></dd>
+{{end}}
 </dl>
 <p class="detail-message">{{.Detail.Message}}</p>
 <details>

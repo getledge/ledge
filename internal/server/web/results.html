@@ -9,10 +9,11 @@
 </form>
 <ul class="results">
 {{range .Rows}}
-<li data-event-id="{{.EventID}}" data-ingest-id="{{.IngestID}}" data-severity="{{.SeverityNumber}}" data-time="{{.EventTime}}" data-source="{{.SourceID}}">
+<li data-event-id="{{.EventID}}" data-ingest-id="{{.IngestID}}" data-severity="{{.SeverityNumber}}" data-time="{{.EventTime}}" data-source="{{.SourceID}}"{{if .TraceID}} data-trace-id="{{.TraceID}}"{{end}}>
 <time datetime="{{.EventTime}}">{{formatUTC .EventTime "2006-01-02 15:04:05"}} UTC</time>
 <span class="severity">{{.SeverityText}}</span>
 <span class="source">{{srcLabel $.Sources .SourceID}}</span>
+{{if .TraceID}}<span class="trace-badge" title="{{.TraceID}}">trace:{{shortTrace .TraceID}}</span>{{end}}
 <span class="message">{{.Message}}</span>
 <button type="submit" form="detail-form" name="id" value="{{.IngestID}}" id="event-{{.IngestID}}-open"{{if and (eq $.Focus "results") (eq $.OriginID .IngestID)}} autofocus{{end}}>Open details</button>
 </li>
@@ -46,4 +47,5 @@
 <p id="status" hx-swap-oob="true" aria-live="polite" tabindex="-1" data-code="{{.Code}}">{{.Status}}</p>
 <input type="text" id="f-from" name="from" hx-swap-oob="true" value="{{.Query.From}}">
 <input type="text" id="f-to" name="to" hx-swap-oob="true" value="{{.Query.To}}">
+<input type="text" id="f-trace-id" name="trace_id" hx-swap-oob="true" value="{{.Query.TraceID}}" maxlength="128" autocomplete="off">
 {{end}}

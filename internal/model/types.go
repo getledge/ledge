@@ -71,6 +71,7 @@ type Query struct {
 	From        string      `json:"from"`
 	To          string      `json:"to"`
 	MinSeverity int         `json:"min_severity"`
+	TraceID     string      `json:"trace_id,omitempty"`
 	Terms       []string    `json:"terms"`
 	Predicates  []Predicate `json:"predicates,omitempty"`
 	Limit       int         `json:"limit"`
@@ -91,4 +92,6 @@ type Record struct {
 	SeverityText   string          `json:"severity_text"`
 	Message        string          `json:"message"`
 	Attributes     json.RawMessage `json:"attributes"`
+	TraceID        string          `json:"trace_id,omitempty"`
+	SpanID         string          `json:"span_id,omitempty"`
 }

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -118,5 +119,74 @@ func TestValidateQueryDoesNotMutateSharedPredicates(t *testing.T) {
 	wg.Wait()
 	if string(q.Predicates[0].Value) != " 1 " {
 		t.Fatalf("caller predicate changed: %q", q.Predicates[0].Value)
+	}
+}
+
+func TestValidateQueryTraceID(t *testing.T) {
+	q := baseQuery()
+	q.TraceID = ""
+	if err := ValidateQuery(q); err != nil {
+		t.Fatalf("empty trace_id should be valid: %v", err)
+	}
+	q.TraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	if err := ValidateQuery(q); err != nil {
+		t.Fatalf("valid trace_id rejected: %v", err)
+	}
+	bad := []struct {
+		name string
+		val  string
+	}{
+		{"all-zero", "00000000000000000000000000000000"},
+		{"uppercase", "4BF92F3577B34DA6A3CE929D0E0E4736"},
+		{"short", "4bf92f3577b34da6a3ce929d0e0e473"},
+		{"long-33", "4bf92f3577b34da6a3ce929d0e0e47360"},
+		{"over-128", strings.Repeat("a", 129)},
+		{"leading-space", " 4bf92f3577b34da6a3ce929d0e0e4736"},
+		{"trailing-space", "4bf92f3577b34da6a3ce929d0e0e4736 "},
+		{"internal-space", "4bf92f3577b34da6 a3ce929d0e0e473"},
+		{"newline", "4bf92f3577b34da6a3ce929d0e0e473\n"},
+		{"nul-byte", "4bf92f3577b34da6a3ce929d0e0e473\x00"},
+		{"non-hex", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			q := baseQuery()
+			q.TraceID = tc.val
+			if err := ValidateQuery(q); err != ErrValidation {
+				t.Fatalf("trace_id %q: got %v want ErrValidation", tc.val, err)
+			}
+		})
+	}
+}
+
+func TestRecordTraceSpanJSON(t *testing.T) {
+	withTrace := Record{
+		EventID:    "00000001-0000-4000-8000-000000000001",
+		IngestID:   "1",
+		SourceID:   "src_demo_api",
+		Attributes: json.RawMessage(`{}`),
+		TraceID:    "4bf92f3577b34da6a3ce929d0e0e4736",
+		SpanID:     "00f067aa0ba902b7",
+	}
+	b, err := json.Marshal(withTrace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"`) || !strings.Contains(string(b), `"span_id":"00f067aa0ba902b7"`) {
+		t.Fatalf("expected trace_id and span_id in JSON: %s", b)
+	}
+
+	withoutTrace := Record{
+		EventID:    "00000002-0000-4000-8000-000000000002",
+		IngestID:   "2",
+		SourceID:   "src_demo_api",
+		Attributes: json.RawMessage(`{}`),
+	}
+	b2, err := json.Marshal(withoutTrace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b2), `"trace_id"`) || strings.Contains(string(b2), `"span_id"`) {
+		t.Fatalf("empty trace_id/span_id must be omitted: %s", b2)
 	}
 }

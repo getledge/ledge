@@ -75,7 +75,7 @@ function focusFixture() {
   const fields = {
     csrf: { value: 'tok' }, source: { value: 'src_demo_api' },
     from: { value: '2026-01-02T03:00:00Z' }, to: { value: '2026-01-02T03:15:00Z' },
-    severity: { value: '9' }, term: { value: 'synthetic' }
+    severity: { value: '9' }, trace_id: { value: '4bf92f3577b34da6a3ce929d0e0e4736' }, term: { value: 'synthetic' }
   };
   const form = {
     tagName: 'FORM',
@@ -85,6 +85,7 @@ function focusFixture() {
       if (sel === 'input[name="from"]') return fields.from;
       if (sel === 'input[name="to"]') return fields.to;
       if (sel === 'input[name="severity"]') return fields.severity;
+      if (sel === 'input[name="trace_id"]') return fields.trace_id;
       if (sel === 'input[name="term"]') return fields.term;
       if (sel === 'button[type=submit]') return { disabled: false, setAttribute: () => {}, removeAttribute: () => {} };
       return null;
@@ -270,6 +271,7 @@ test('auth denial: 401/403 fail closed, idempotent, no override', () => {
     assert.strictEqual(f.fields.from.value, '');
     assert.strictEqual(f.fields.to.value, '');
     assert.strictEqual(f.fields.severity.value, '');
+    assert.strictEqual(f.fields.trace_id.value, '');
     assert.strictEqual(f.fields.term.value, '');
     let prevented = false;
     f.listeners['htmx:beforeSwap']({ detail: { xhr: B }, preventDefault: () => { prevented = true; } });
@@ -728,4 +730,20 @@ test('filter term edits swap only filters-form without touching results or live'
   env.listeners['htmx:afterSwap']({ detail: { xhr } });
   assert.strictEqual(env.elements['results-region'].innerHTML, '<ul id="kept-results"></ul>');
   assert.strictEqual(env.elements['detail-region'].innerHTML, '<section id="kept-detail"></section>');
+});
+
+test('live start freezes trace_id filter into live-form', () => {
+  const env = liveEnv();
+  const traceInput = env.doc.createElement('input');
+  traceInput.id = 'f-trace-id';
+  traceInput.name = 'trace_id';
+  traceInput.value = '4bf92f3577b34da6a3ce929d0e0e4736';
+  env.filters.appendChild(traceInput);
+  env.elements['f-trace-id'] = traceInput;
+
+  env.fire('click', env.elements['btn-live-start']);
+  const frozen = env.form.querySelectorAll('input[name=trace_id]');
+  assert.strictEqual(frozen.length, 1);
+  assert.strictEqual(frozen[0].value, '4bf92f3577b34da6a3ce929d0e0e4736');
+  assert.strictEqual(frozen[0].className, 'live-filter');
 });

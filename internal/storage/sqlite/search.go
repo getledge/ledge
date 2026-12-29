@@ -123,11 +123,11 @@ func (s *Store) ReadPage(ctx context.Context, scope model.Scope, q model.Query) 
 		// The binary does not run ANALYZE; the join order is not left to the planner.
 		budget.arm(stepLimit(ctx))
 		order := orderTime
-		if len(q.Terms) > 0 {
+		if len(q.Terms) > 0 && q.TraceID == "" {
 			order = orderFTS
 		}
 		recs, more, lastT, lastID, err := readOrdered(ctx, conn, scope.WorkspaceID, q, ks, order)
-		if len(q.Terms) > 0 && budget.tripped() {
+		if len(q.Terms) > 0 && q.TraceID == "" && budget.tripped() {
 			budget.arm(stepLimit(ctx))
 			recs, more, lastT, lastID, err = readOrdered(ctx, conn, scope.WorkspaceID, q, ks, orderTime)
 		}
@@ -141,9 +141,10 @@ func (s *Store) ReadPage(ctx context.Context, scope model.Scope, q model.Query) 
 				V: 1, Epoch: epoch, WS: scope.WorkspaceID,
 				Sources: append([]string(nil), q.Sources...),
 				From:    q.From, To: q.To, Sev: q.MinSeverity,
-				Terms: append([]string(nil), q.Terms...),
-				Preds: append([]model.Predicate(nil), q.Predicates...),
-				Limit: q.Limit, Horizon: ks.horizon, Cutoff: ks.cutoff,
+				TraceID: q.TraceID,
+				Terms:   append([]string(nil), q.Terms...),
+				Preds:   append([]model.Predicate(nil), q.Predicates...),
+				Limit:   q.Limit, Horizon: ks.horizon, Cutoff: ks.cutoff,
 				HasLast: true, LastT: lastT, LastID: lastID,
 				Exp: s.now().Add(cursorTTL).UnixMicro(),
 			}
@@ -178,7 +179,7 @@ func (s *Store) ReadSince(ctx context.Context, scope model.Scope, after int64, l
 		}
 		examined = wm
 		budget.arm(stepLimit(ctx))
-		rows, err := conn.QueryContext(ctx, `SELECT ingest_id, event_id, source_id, event_time, received_at, severity_number, severity_text, message, attributes
+		rows, err := conn.QueryContext(ctx, `SELECT ingest_id, event_id, source_id, event_time, received_at, severity_number, severity_text, message, attributes, trace_id, span_id
 			FROM logs
 			WHERE workspace_id = ? AND ingest_id > ? AND ingest_id <= ? AND received_at >= ?
 			ORDER BY ingest_id ASC LIMIT ?`,
@@ -453,6 +454,7 @@ func (s *Store) FiltersFromCursor(ctx context.Context, scope model.Scope, token 
 			From:        body.From,
 			To:          body.To,
 			MinSeverity: body.Sev,
+			TraceID:     body.TraceID,
 			Terms:       append([]string(nil), body.Terms...),
 			Predicates:  preds,
 			Limit:       body.Limit,
@@ -536,19 +538,27 @@ func buildSearchSQL(q model.Query, ks keyset, order joinOrder) (string, []any, e
 		return "", nil, ErrStorage
 	}
 	var b strings.Builder
-	b.WriteString(`SELECT l.ingest_id, l.event_id, l.source_id, l.event_time, l.received_at, l.severity_number, l.severity_text, l.message, l.attributes FROM `)
+	b.WriteString(`SELECT l.ingest_id, l.event_id, l.source_id, l.event_time, l.received_at, l.severity_number, l.severity_text, l.message, l.attributes, l.trace_id, l.span_id FROM `)
+	logsTable := `logs l`
+	if q.TraceID != "" && order == orderTime {
+		logsTable = `logs l INDEXED BY ` + IndexLogsWSTrace
+	}
 	switch {
 	case len(q.Terms) > 0 && order == orderFTS:
 		// CROSS JOIN keeps logs_fts as the outer table. A plain JOIN lets
 		// SQLite walk the time window and probe FTS once per row.
 		b.WriteString(`logs_fts CROSS JOIN logs l ON logs_fts.rowid = l.ingest_id`)
 	case len(q.Terms) > 0:
-		b.WriteString(`logs l CROSS JOIN logs_fts ON logs_fts.rowid = l.ingest_id`)
+		b.WriteString(logsTable + ` CROSS JOIN logs_fts ON logs_fts.rowid = l.ingest_id`)
 	default:
-		b.WriteString(`logs l`)
+		b.WriteString(logsTable)
 	}
 	b.WriteString(` WHERE l.workspace_id = ?`)
-	args := make([]any, 0, 16)
+	args := make([]any, 0, 18)
+	if q.TraceID != "" {
+		b.WriteString(` AND l.trace_id = ? AND l.trace_id IS NOT NULL AND l.trace_id != ''`)
+		args = append(args, q.TraceID)
+	}
 	if len(q.Sources) > 0 {
 		b.WriteString(` AND l.source_id IN (`)
 		for i, src := range q.Sources {
@@ -680,19 +690,27 @@ func scanRecord(rows *sql.Rows) (model.Record, int64, int64, int, error) {
 	var r model.Record
 	var ingestID, eventTime, receivedAt int64
 	var attrs []byte
-	if err := rows.Scan(&ingestID, &r.EventID, &r.SourceID, &eventTime, &receivedAt, &r.SeverityNumber, &r.SeverityText, &r.Message, &attrs); err != nil {
+	var traceID, spanID sql.NullString
+	if err := rows.Scan(&ingestID, &r.EventID, &r.SourceID, &eventTime, &receivedAt, &r.SeverityNumber, &r.SeverityText, &r.Message, &attrs, &traceID, &spanID); err != nil {
 		return r, 0, 0, 0, err
 	}
 	r.IngestID = strconv.FormatInt(ingestID, 10)
 	r.EventTime = time.UnixMicro(eventTime).UTC().Format(time.RFC3339Nano)
 	r.ReceivedAt = time.UnixMicro(receivedAt).UTC().Format(time.RFC3339Nano)
 	r.Attributes = append([]byte(nil), attrs...)
+	if traceID.Valid {
+		r.TraceID = traceID.String
+	}
+	if spanID.Valid {
+		r.SpanID = spanID.String
+	}
 	return r, eventTime, ingestID, rowBytes(r), nil
 }
 
 func rowBytes(r model.Record) int {
 	return len(r.EventID) + len(r.IngestID) + len(r.SourceID) + len(r.EventTime) +
-		len(r.ReceivedAt) + len(r.SeverityText) + len(r.Message) + len(r.Attributes) + 1024
+		len(r.ReceivedAt) + len(r.SeverityText) + len(r.Message) + len(r.Attributes) +
+		len(r.TraceID) + len(r.SpanID) + 1024
 }
 
 func explainSearch(ctx context.Context, s *Store, scope model.Scope, q model.Query) (string, error) {
@@ -704,7 +722,7 @@ func explainSearch(ctx context.Context, s *Store, scope model.Scope, q model.Que
 		return "", err
 	}
 	order := orderTime
-	if len(q.Terms) > 0 {
+	if len(q.Terms) > 0 && q.TraceID == "" {
 		order = orderFTS
 	}
 	sqlText, args, err := buildSearchSQL(q, keyset{horizon: wm, cutoff: retentionCutoff(s.now())}, order)

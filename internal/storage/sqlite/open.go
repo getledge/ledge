@@ -131,6 +131,7 @@ func (s *Store) ensureSearchSchema(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_logs_ws_received ON logs(workspace_id, received_at, ingest_id)`,
 		`CREATE INDEX IF NOT EXISTS ` + IndexLogsRetention + ` ON logs(received_at, ingest_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_receipts_expiry ON receipts(replay_until, received_at)`,
+		`CREATE INDEX IF NOT EXISTS ` + IndexLogsWSTrace + ` ON logs(workspace_id, trace_id, event_time DESC, ingest_id DESC) WHERE trace_id IS NOT NULL AND trace_id != ''`,
 		`CREATE TABLE IF NOT EXISTS saved_views (
 			workspace_id TEXT NOT NULL,
 			name TEXT NOT NULL,
@@ -139,6 +140,7 @@ func (s *Store) ensureSearchSchema(ctx context.Context) error {
 			sources TEXT NOT NULL,
 			terms TEXT NOT NULL,
 			predicates TEXT NOT NULL,
+			trace_id TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (workspace_id, name)
 		)`,
 		logsImmutableTrigger,
@@ -147,6 +149,15 @@ func (s *Store) ensureSearchSchema(ctx context.Context) error {
 	}
 	for _, stmt := range stmts {
 		if _, err := s.writer.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	hasTraceID, err := hasColumn(ctx, s.writer, "saved_views", "trace_id")
+	if err != nil {
+		return err
+	}
+	if !hasTraceID {
+		if _, err := s.writer.ExecContext(ctx, `ALTER TABLE saved_views ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}

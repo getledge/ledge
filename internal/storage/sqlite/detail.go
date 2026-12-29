@@ -30,7 +30,7 @@ func (s *Store) Detail(ctx context.Context, scope model.Scope, id string) (model
 
 	cutoff := retentionCutoff(s.now())
 
-	query := `SELECT ingest_id, event_id, source_id, event_time, received_at, severity_number, severity_text, message, attributes
+	query := `SELECT ingest_id, event_id, source_id, event_time, received_at, severity_number, severity_text, message, attributes, trace_id, span_id
 		FROM logs
 		WHERE workspace_id = ? AND ingest_id = ?`
 	args := []any{scope.WorkspaceID, idInt}
@@ -42,10 +42,11 @@ func (s *Store) Detail(ctx context.Context, scope model.Scope, id string) (model
 	var ingestID int64
 	var eventTime, receivedAt int64
 	var attrs []byte
+	var traceID, spanID sql.NullString
 	err = s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
 		qErr := conn.QueryRowContext(ctx, query, args...).Scan(
 			&ingestID, &rec.EventID, &rec.SourceID, &eventTime, &receivedAt,
-			&rec.SeverityNumber, &rec.SeverityText, &rec.Message, &attrs,
+			&rec.SeverityNumber, &rec.SeverityText, &rec.Message, &attrs, &traceID, &spanID,
 		)
 		if errors.Is(qErr, sql.ErrNoRows) {
 			return ErrNotFound
@@ -69,5 +70,11 @@ func (s *Store) Detail(ctx context.Context, scope model.Scope, id string) (model
 	rec.EventTime = time.UnixMicro(eventTime).UTC().Format(time.RFC3339Nano)
 	rec.ReceivedAt = time.UnixMicro(receivedAt).UTC().Format(time.RFC3339Nano)
 	rec.Attributes = attrs
+	if traceID.Valid {
+		rec.TraceID = traceID.String
+	}
+	if spanID.Valid {
+		rec.SpanID = spanID.String
+	}
 	return rec, nil
 }

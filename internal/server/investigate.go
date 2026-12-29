@@ -190,6 +190,7 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, sess sqlite.S
 			f.To = q.To
 			f.Sources = append([]string(nil), q.Sources...)
 			f.Severity = strconv.Itoa(q.MinSeverity)
+			f.TraceID = q.TraceID
 			f.Terms = append([]string(nil), q.Terms...)
 			f.Preds = inputsFromPreds(q.Predicates)
 			f.Preset = "custom"
@@ -257,6 +258,7 @@ func (s *Server) queryFromForm(f uiForm) (model.Query, error) {
 		From:        from,
 		To:          to,
 		MinSeverity: sev,
+		TraceID:     f.TraceID,
 		Terms:       f.searchTerms(),
 		Predicates:  preds,
 		Limit:       200,
@@ -349,6 +351,7 @@ func (s *Server) saveView(w http.ResponseWriter, r *http.Request, sess sqlite.Se
 		Name:        f.ViewName,
 		Preset:      f.Preset,
 		MinSeverity: q.MinSeverity,
+		TraceID:     q.TraceID,
 		Sources:     q.Sources,
 		Terms:       q.Terms,
 		Predicates:  q.Predicates,
@@ -413,6 +416,7 @@ func (s *Server) openView(w http.ResponseWriter, r *http.Request, sess sqlite.Se
 	f.Terms = append([]string(nil), found.Terms...)
 	f.Preds = inputsFromPreds(found.Predicates)
 	f.Severity = strconv.Itoa(found.MinSeverity)
+	f.TraceID = found.TraceID
 	f.Cursor = ""
 	f.From = ""
 	f.To = ""
@@ -474,6 +478,7 @@ func (s *Server) viewFromForm(r *http.Request, sess sqlite.Session, f uiForm) vi
 		From:        from,
 		To:          to,
 		MinSeverity: sev,
+		TraceID:     f.TraceID,
 		Terms:       f.searchTerms(),
 		Predicates:  preds,
 		Limit:       200,

@@ -12,6 +12,9 @@ var ErrVersionMismatch = errors.New("schema version mismatch")
 // cursor retention lookup both use this name.
 const IndexLogsRetention = "idx_logs_retention"
 
+// IndexLogsWSTrace is the workspace-scoped partial trace index.
+const IndexLogsWSTrace = "idx_logs_ws_trace"
+
 // logsImmutableTrigger rejects UPDATE. Logs are insert-and-delete only, and
 // there is no FTS update trigger. rank=1 integrity-check compares external content.
 const logsImmutableTrigger = `CREATE TRIGGER IF NOT EXISTS logs_bu BEFORE UPDATE ON logs BEGIN
@@ -65,6 +68,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_logs_ws_ingest ON logs(workspace_id, ingest_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_logs_received ON logs(workspace_id, source_id, received_at)`,
 		`CREATE INDEX IF NOT EXISTS ` + IndexLogsRetention + ` ON logs(received_at, ingest_id)`,
+		`CREATE INDEX IF NOT EXISTS ` + IndexLogsWSTrace + ` ON logs(workspace_id, trace_id, event_time DESC, ingest_id DESC) WHERE trace_id IS NOT NULL AND trace_id != ''`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS logs_fts USING fts5(
 			message,
 			content='logs',

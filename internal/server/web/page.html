@@ -29,7 +29,7 @@
 </html>
 {{end}}
 
-{{define "filters"}}
+{{define "filters-form"}}
 <form id="filters" method="POST" action="/investigate/search">
 <button type="submit" class="implicit-search" id="btn-search-implicit" name="intent" value="search" tabindex="-1" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">Search</button>
 <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -72,11 +72,11 @@
 <div class="pair">
 <label for="msg-term-{{add $i 1}}">Term {{add $i 1}}</label>
 <input type="text" id="msg-term-{{add $i 1}}" name="term" value="{{$t}}" maxlength="128">
-<button type="submit" name="intent" value="remove_term:{{$i}}" id="btn-remove-term-{{add $i 1}}">Remove term</button>
+<button type="submit" name="intent" value="remove_term:{{$i}}" id="btn-remove-term-{{add $i 1}}" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">Remove term</button>
 </div>
 {{end}}
 {{if lt (len .TermFields) 8}}
-<button type="submit" name="intent" value="add_term" id="btn-add-term">Add term</button>
+<button type="submit" name="intent" value="add_term" id="btn-add-term" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">Add term</button>
 {{end}}
 <p>Predicates: {{len .Query.Predicates}} active</p>
 {{range $i, $p := .PredFields}}
@@ -95,11 +95,11 @@
 <option value="null"{{if eq $p.Type "null"}} selected{{end}}>null</option>
 </select>
 <input type="text" name="pval" value="{{$p.Value}}" aria-label="Value {{add $i 1}}">
-<button type="submit" name="intent" value="remove_pred:{{$i}}" id="btn-remove-pred-{{add $i 1}}">Remove predicate</button>
+<button type="submit" name="intent" value="remove_pred:{{$i}}" id="btn-remove-pred-{{add $i 1}}" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">Remove predicate</button>
 </div>
 {{end}}
 {{if lt (len .PredFields) 8}}
-<button type="submit" name="intent" value="add_pred" id="btn-add-pred">Add attribute filter</button>
+<button type="submit" name="intent" value="add_pred" id="btn-add-pred" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">Add attribute filter</button>
 {{end}}
 <div class="toolbar">
 <button type="submit" id="btn-search" name="intent" value="search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">Search</button>
@@ -110,6 +110,10 @@
 <button type="submit" id="btn-save-view" name="intent" value="save_view">Save view</button>
 </fieldset>
 </form>
+{{end}}
+
+{{define "filters"}}
+{{template "filters-form" .}}
 {{if .Saved}}
 <h2>Saved views</h2>
 <ul class="saved">

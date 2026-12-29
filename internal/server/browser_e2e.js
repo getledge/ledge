@@ -804,6 +804,25 @@ async function main() {
       return new Set(ids).size === ids.length ? 'ok' : 'dup';
     })()`);
     if (dupes !== 'ok') throw new Error('live rows duplicated');
+
+    say('STEP live-filter-terms');
+    const liveCountBefore = await ev(send, session, `document.querySelectorAll('#live-rows li').length`);
+    await clickId(send, session, 'btn-add-term');
+    await waitFn(send, session, `(() => {
+      if (!document.getElementById('msg-term-2')) return '';
+      const st = document.getElementById('live-status');
+      if (!st || st.textContent !== 'Live: Receiving') return '';
+      if (!document.getElementById('live-trigger')) return '';
+      return document.querySelectorAll('#live-rows li').length >= ${liveCountBefore} ? 'yes' : '';
+    })()`, 10000);
+    await clickId(send, session, 'btn-remove-term-2');
+    await waitFn(send, session, `(() => {
+      if (document.getElementById('msg-term-2')) return '';
+      const st = document.getElementById('live-status');
+      if (!st || st.textContent !== 'Live: Receiving') return '';
+      if (!document.getElementById('live-trigger')) return '';
+      return document.querySelectorAll('#live-rows li').length >= ${liveCountBefore} ? 'yes' : '';
+    })()`, 10000);
     const scrollState = await ev(send, session, `(() => {
       const rows = document.getElementById('live-rows');
       if (!rows || rows.scrollHeight <= rows.clientHeight + 1) return 'short';

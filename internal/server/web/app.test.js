@@ -701,3 +701,31 @@ test('a short page polls again and a finished request does not stick', () => {
   resumed.readyState = 1;
   assert.strictEqual(env.request('/investigate/live', 'resume', resumed), false);
 });
+
+test('filter term edits swap only filters-form without touching results or live', () => {
+  const env = makeEnv();
+  env.elements['results-region'].innerHTML = '<ul id="kept-results"></ul>';
+  env.elements['detail-region'].innerHTML = '<section id="kept-detail"></section>';
+  env.elements['status'].textContent = 'Results';
+  vm.runInNewContext(fs.readFileSync(APP_PATH, 'utf8'), env.sandbox);
+  const xhr = {
+    status: 200,
+    responseURL: 'http://localhost:8080/investigate/search',
+    getResponseHeader(h) {
+      if (h === 'Content-Type') return 'text/html';
+      if (h === 'X-Generation') return '2';
+      if (h === 'X-Sequence') return '2';
+      if (h === 'X-Fragment-Kind') return 'filters-form';
+      return '';
+    }
+  };
+  env.listeners['htmx:configRequest']({ detail: { parameters: { intent: 'add_term' }, path: '/investigate/search' }, preventDefault() {} });
+  env.listeners['htmx:beforeRequest']({ detail: { xhr, requestConfig: { parameters: { intent: 'add_term' }, path: '/investigate/search' } } });
+  assert.strictEqual(env.elements['status'].textContent, 'Results');
+  let prevented = false;
+  env.listeners['htmx:beforeSwap']({ detail: { xhr }, preventDefault() { prevented = true; } });
+  assert.strictEqual(prevented, false);
+  env.listeners['htmx:afterSwap']({ detail: { xhr } });
+  assert.strictEqual(env.elements['results-region'].innerHTML, '<ul id="kept-results"></ul>');
+  assert.strictEqual(env.elements['detail-region'].innerHTML, '<section id="kept-detail"></section>');
+});

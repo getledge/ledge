@@ -7,9 +7,9 @@ deployment configuration to version control.
 
 The `ledge` binary runs both the server (`ledge serve [flags]` or legacy bare
 flags like `ledge -state /var/lib/ledge`) and the headless CLI client
-(`query`, `tail`, `detail`, `sources`, `views`, `diagnostics`, `errors`) backed
-by the `/api/v1/*` JSON API documented in [docs/API.md](API.md) and
-[docs/ERRORS.md](ERRORS.md).
+(`query`, `tail`, `detail`, `context`, `sources`, `views`, `diagnostics`,
+`errors`) backed by the `/api/v1/*` JSON API documented in
+[docs/API.md](API.md) and [docs/ERRORS.md](ERRORS.md).
 
 ---
 
@@ -125,6 +125,32 @@ Key flags:
 ```bash
 ledge detail 42 --token-file /etc/ledge/read.token
 ledge detail --id 42 --token-file /etc/ledge/read.token --format json
+```
+
+### `ledge context`
+
+Fetches chronological surrounding events from the same `(workspace_id, source_id)`
+around a retained anchor event via `GET` / `POST /api/v1/events/{id}/context`.
+In `compact` output, the anchor line is prefixed with `> ` and neighboring
+events are indented with two spaces.
+
+Key flags:
+- `<ingest_id>` positional argument or `--id <ingest_id>`
+- `--before <0..25>` (default `10`)
+- `--after <0..25>` (default `10`)
+- `--format <compact|jsonl|json>` (default `compact`)
+
+```bash
+ledge context 42 \
+  --url "https://<PUBLIC_HOST>" \
+  --token-file /etc/ledge/read.token
+
+ledge context 42 \
+  --url "https://<PUBLIC_HOST>" \
+  --token-file /etc/ledge/read.token \
+  --before 5 \
+  --after 5 \
+  --format jsonl
 ```
 
 ### `ledge sources`

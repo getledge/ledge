@@ -18,10 +18,10 @@ Authorization: Bearer <API_READ_TOKEN>
   shown once at creation time with `Cache-Control: no-store`.
 - **Scopes**:
   - `read`: workspace-scoped read access to `/api/v1/query`,
-    `/api/v1/events/{id}`, `/api/v1/live/tail`, `/api/v1/live/poll`,
-    `/api/v1/sources`, `/api/v1/views`, `/api/v1/errors`, `/api/v1/errors/query`,
-    and `/api/v1/errors/{id}`. Denied `403 forbidden` on
-    `/api/v1/diagnostics` and `/api/v1/errors/{id}/status`.
+    `/api/v1/events/{id}`, `/api/v1/events/{id}/context`, `/api/v1/live/tail`,
+    `/api/v1/live/poll`, `/api/v1/sources`, `/api/v1/views`, `/api/v1/errors`,
+    `/api/v1/errors/query`, and `/api/v1/errors/{id}`. Denied `403 forbidden`
+    on `/api/v1/diagnostics` and `/api/v1/errors/{id}/status`.
   - `operator_read`: all `read` endpoints plus `GET /api/v1/diagnostics` and
     `POST /api/v1/errors/{id}/status`.
 - **Local loopback convenience**: When running in local loopback HTTP mode
@@ -89,6 +89,7 @@ budget and signed keyset pagination cursors).
 - `trace_id` (32 lowercase hex W3C trace ID)
 - `limit` (`int`, `1..200`, default `200`)
 - `cursor` (opaque signed `next_cursor` from a previous page; may be sent alone)
+- `include_histogram` (`bool`, optional; when `true`, includes a bounded 24-bucket severity volume histogram across `[from, to)` under the 100k VM-step cap)
 
 ```bash
 curl -sS -X POST "https://<PUBLIC_HOST>/api/v1/query" \
@@ -99,7 +100,8 @@ curl -sS -X POST "https://<PUBLIC_HOST>/api/v1/query" \
     "sources": ["src_demo_api"],
     "min_severity": 17,
     "terms": ["timeout"],
-    "limit": 50
+    "limit": 50,
+    "include_histogram": true
   }'
 ```
 
@@ -110,9 +112,17 @@ curl -sS -X POST "https://<PUBLIC_HOST>/api/v1/query" \
   "rows": [],
   "next_cursor": "",
   "has_more": false,
-  "watermark": 42
+  "watermark": 42,
+  "histogram": {
+    "buckets": [],
+    "omitted": false
+  }
 }
 ```
+
+When `include_histogram` is `true` and the 100k SQLite VM-step budget trips on
+a broad window, the query still succeeds and returns
+`"histogram": {"buckets": [], "omitted": true}`.
 
 **Error mapping**: `400` (`invalid_query`, `cursor_invalid`, `unsupported_path`),
 `403` (`forbidden` on cross-workspace cursor), `404` (`not_found` for unknown
@@ -152,6 +162,52 @@ curl -sS "https://<PUBLIC_HOST>/api/v1/events/42" \
 Returns `400 invalid_event_id` for non-positive or malformed IDs and
 `404 not_found` when the event does not exist in the token's workspace or is
 past retention.
+
+---
+
+### `GET /api/v1/events/{id}/context` and `POST /api/v1/events/{id}/context` (`read`, `operator_read`)
+
+Fetches chronological surrounding events from the same `(workspace_id, source_id)`
+immediately preceding and following the retained anchor event identified by
+positive integer `ingest_id`.
+
+- `GET /api/v1/events/{id}/context` uses defaults `before=10`, `after=10` (no
+  URL query strings are permitted).
+- `POST /api/v1/events/{id}/context` accepts a JSON body
+  `{"before": 10, "after": 10}` with each count clamped to `0..25`.
+
+```bash
+curl -sS "https://<PUBLIC_HOST>/api/v1/events/42/context" \
+  -H "Authorization: Bearer <API_READ_TOKEN>"
+
+curl -sS -X POST "https://<PUBLIC_HOST>/api/v1/events/42/context" \
+  -H "Authorization: Bearer <API_READ_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"before": 5, "after": 5}'
+```
+
+**Response (`200 OK`)**:
+
+```json
+{
+  "anchor": {
+    "event_id": "00000000-0000-4000-8000-000000000001",
+    "ingest_id": "42",
+    "source_id": "src_demo_api",
+    "event_time": "2026-07-01T12:00:00Z",
+    "received_at": "2026-07-01T12:00:00.1Z",
+    "severity_number": 17,
+    "severity_text": "ERROR",
+    "message": "synthetic anchor event",
+    "attributes": {}
+  },
+  "before": [],
+  "after": []
+}
+```
+
+Returns `400 invalid_event_id` for malformed IDs and `404 not_found` when the
+anchor does not exist in the token's workspace or is past retention.
 
 ---
 

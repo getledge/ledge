@@ -83,7 +83,7 @@ func (s *Server) writeSessionErr(w http.ResponseWriter, r *http.Request, err err
 		s.diag.authDenied.Add(1)
 		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
 	case errors.Is(err, sqlite.ErrQueryTimeout):
-		if r != nil && (r.URL.Path == "/investigate/search" || r.URL.Path == "/investigate/detail") {
+		if r != nil && (r.URL.Path == "/investigate/search" || r.URL.Path == "/investigate/detail" || r.URL.Path == "/investigate/context") {
 			v := view{
 				Status:          copyTimeout,
 				Code:            "query_timeout",

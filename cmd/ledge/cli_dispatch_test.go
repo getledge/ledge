@@ -152,6 +152,12 @@ func TestMainCLISubcommandDispatch(t *testing.T) {
 			wantOut:  "dispatch test error",
 		},
 		{
+			name:     "context",
+			args:     []string{"context", "1", "--url", ts.URL, "--token-file", tokFile},
+			wantCode: cli.ExitOK,
+			wantOut:  "> ",
+		},
+		{
 			name:     "sources",
 			args:     []string{"sources", "--url", ts.URL, "--token-file", tokFile},
 			wantCode: cli.ExitOK,

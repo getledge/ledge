@@ -71,25 +71,46 @@ type apiErrorEnvelope struct {
 
 // QueryRequest is the JSON request payload for POST /api/v1/query.
 type QueryRequest struct {
-	From        string            `json:"from,omitempty"`
-	To          string            `json:"to,omitempty"`
-	Preset      string            `json:"preset,omitempty"`
-	View        string            `json:"view,omitempty"`
-	Sources     []string          `json:"sources,omitempty"`
-	MinSeverity int               `json:"min_severity,omitempty"`
-	Terms       []string          `json:"terms,omitempty"`
-	Predicates  []model.Predicate `json:"predicates,omitempty"`
-	TraceID     string            `json:"trace_id,omitempty"`
-	Limit       int               `json:"limit,omitempty"`
-	Cursor      string            `json:"cursor,omitempty"`
+	From             string            `json:"from,omitempty"`
+	To               string            `json:"to,omitempty"`
+	Preset           string            `json:"preset,omitempty"`
+	View             string            `json:"view,omitempty"`
+	Sources          []string          `json:"sources,omitempty"`
+	MinSeverity      int               `json:"min_severity,omitempty"`
+	Terms            []string          `json:"terms,omitempty"`
+	Predicates       []model.Predicate `json:"predicates,omitempty"`
+	TraceID          string            `json:"trace_id,omitempty"`
+	Limit            int               `json:"limit,omitempty"`
+	Cursor           string            `json:"cursor,omitempty"`
+	IncludeHistogram bool              `json:"include_histogram,omitempty"`
+}
+
+// HistogramBucket represents one severity-bucketed time slice in QueryResponse.
+type HistogramBucket struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+	Trace int64  `json:"trace"`
+	Debug int64  `json:"debug"`
+	Info  int64  `json:"info"`
+	Warn  int64  `json:"warn"`
+	Error int64  `json:"error"`
+	Fatal int64  `json:"fatal"`
+	Total int64  `json:"total"`
+}
+
+// HistogramResult holds the optional severity volume histogram on QueryResponse.
+type HistogramResult struct {
+	Buckets []HistogramBucket `json:"buckets"`
+	Omitted bool              `json:"omitted"`
 }
 
 // QueryResponse is the JSON response payload for POST /api/v1/query.
 type QueryResponse struct {
-	Rows       []model.Record `json:"rows"`
-	NextCursor string         `json:"next_cursor"`
-	HasMore    bool           `json:"has_more"`
-	Watermark  int64          `json:"watermark"`
+	Rows       []model.Record   `json:"rows"`
+	NextCursor string           `json:"next_cursor"`
+	HasMore    bool             `json:"has_more"`
+	Watermark  int64            `json:"watermark"`
+	Histogram  *HistogramResult `json:"histogram,omitempty"`
 }
 
 // EventResponse is the JSON response payload for GET /api/v1/events/{id}.

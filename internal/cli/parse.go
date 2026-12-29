@@ -73,17 +73,17 @@ func ParsePredicate(raw string) (model.Predicate, error) {
 		}
 		op := parts[1]
 		switch op {
-		case "missing":
+		case "missing", "exists":
 			if len(parts) >= 3 && parts[2] != "" {
-				return model.Predicate{}, fmt.Errorf("invalid predicate %q: missing operator takes no type", raw)
+				return model.Predicate{}, fmt.Errorf("invalid predicate %q: %s operator takes no type", raw, op)
 			}
 			if len(parts) == 4 && parts[3] != "" {
-				return model.Predicate{}, fmt.Errorf("invalid predicate %q: missing operator takes no value", raw)
+				return model.Predicate{}, fmt.Errorf("invalid predicate %q: %s operator takes no value", raw, op)
 			}
-			return model.Predicate{Path: segs, Op: "missing"}, nil
-		case "eq":
+			return model.Predicate{Path: segs, Op: op}, nil
+		case "eq", "neq":
 			if len(parts) < 3 {
-				return model.Predicate{}, fmt.Errorf("invalid predicate %q: expected path:eq:type:value", raw)
+				return model.Predicate{}, fmt.Errorf("invalid predicate %q: expected path:%s:type:value", raw, op)
 			}
 			typ := parts[2]
 			hasVal := len(parts) == 4
@@ -100,7 +100,7 @@ func ParsePredicate(raw string) (model.Predicate, error) {
 				if err != nil {
 					return model.Predicate{}, fmt.Errorf("invalid predicate %q: %w", raw, err)
 				}
-				return model.Predicate{Path: segs, Op: "eq", Type: "string", Value: enc}, nil
+				return model.Predicate{Path: segs, Op: op, Type: "string", Value: enc}, nil
 			case "integer":
 				if !hasVal || val == "" {
 					return model.Predicate{}, fmt.Errorf("invalid predicate %q: integer predicate requires value", raw)
@@ -109,7 +109,7 @@ func ParsePredicate(raw string) (model.Predicate, error) {
 				if err != nil {
 					return model.Predicate{}, fmt.Errorf("invalid predicate %q: invalid integer %q", raw, val)
 				}
-				return model.Predicate{Path: segs, Op: "eq", Type: "integer", Value: json.RawMessage(strconv.FormatInt(n, 10))}, nil
+				return model.Predicate{Path: segs, Op: op, Type: "integer", Value: json.RawMessage(strconv.FormatInt(n, 10))}, nil
 			case "real":
 				if !hasVal || val == "" {
 					return model.Predicate{}, fmt.Errorf("invalid predicate %q: real predicate requires value", raw)
@@ -118,17 +118,20 @@ func ParsePredicate(raw string) (model.Predicate, error) {
 				if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 					return model.Predicate{}, fmt.Errorf("invalid predicate %q: invalid real %q", raw, val)
 				}
-				return model.Predicate{Path: segs, Op: "eq", Type: "real", Value: json.RawMessage(strconv.FormatFloat(f, 'g', -1, 64))}, nil
+				return model.Predicate{Path: segs, Op: op, Type: "real", Value: json.RawMessage(strconv.FormatFloat(f, 'g', -1, 64))}, nil
 			case "boolean":
 				if val != "true" && val != "false" {
 					return model.Predicate{}, fmt.Errorf("invalid predicate %q: boolean value must be true or false", raw)
 				}
-				return model.Predicate{Path: segs, Op: "eq", Type: "boolean", Value: json.RawMessage(val)}, nil
+				return model.Predicate{Path: segs, Op: op, Type: "boolean", Value: json.RawMessage(val)}, nil
 			case "null":
+				if op == "neq" {
+					return model.Predicate{}, fmt.Errorf("invalid predicate %q: neq does not support null type", raw)
+				}
 				if val != "" && val != "null" {
 					return model.Predicate{}, fmt.Errorf("invalid predicate %q: null predicate value must be empty or null", raw)
 				}
-				return model.Predicate{Path: segs, Op: "eq", Type: "null"}, nil
+				return model.Predicate{Path: segs, Op: op, Type: "null"}, nil
 			default:
 				return model.Predicate{}, fmt.Errorf("invalid predicate %q: unsupported type %q", raw, typ)
 			}

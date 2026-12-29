@@ -59,6 +59,7 @@ type Server struct {
 	oidc         *oidcClient
 	limiter      *rateLimiter
 	authLimiter  *rateLimiter
+	apiLimiter   *rateLimiter
 	semIngest    chan struct{}
 	semUI        chan struct{}
 	semPublic    chan struct{}
@@ -159,6 +160,7 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 	}
 	srv.limiter = newRateLimiter(rate, burst)
 	srv.authLimiter = newRateLimiter(defaultAuthRatePerSec, defaultAuthRateBurst)
+	srv.apiLimiter = newRateLimiter(defaultAPIRatePerSec, defaultAPIRateBurst)
 	srv.semIngest = make(chan struct{}, maxConcurrentIngest)
 	srv.semUI = make(chan struct{}, maxConcurrentUI)
 	srv.semPublic = make(chan struct{}, maxConcurrentPublic)

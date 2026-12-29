@@ -23,6 +23,13 @@
 <pre id="minted-token-value">{{.MintedToken}}</pre>
 </section>
 {{end}}
+{{if .MintedAPIToken}}
+<section id="minted-api-token" class="detail">
+<h2>One-time read-only API token</h2>
+<p>Name: <strong>{{.MintedAPITokenName}}</strong> | Scope: <code>{{.MintedAPITokenScope}}</code> | Token ID: <code>{{.MintedAPITokenID}}</code></p>
+<pre id="minted-api-token-value">{{.MintedAPIToken}}</pre>
+</section>
+{{end}}
 <section>
 <h2>Register source</h2>
 <form method="POST" action="/admin/sources">
@@ -78,6 +85,36 @@
 <input type="hidden" name="action" value="revoke_token">
 <input type="hidden" name="token_id" value="{{.TokenID}}">
 <button type="submit">Revoke token</button>
+</form>
+{{end}}
+</li>
+{{end}}
+</ul>
+</section>
+<section id="api-tokens">
+<h2>Read-Only API Tokens</h2>
+<form method="POST" action="/admin/api-tokens/create">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label for="api-tok-name">Name</label>
+<input type="text" id="api-tok-name" name="name" required maxlength="64">
+<label for="api-tok-scope">Scope</label>
+<select id="api-tok-scope" name="scope">
+<option value="read">read</option>
+<option value="operator_read">operator_read</option>
+</select>
+<label for="api-tok-expiry">Expiry days (optional)</label>
+<input type="text" id="api-tok-expiry" name="expiry_days" maxlength="4">
+<button type="submit">Create API token</button>
+</form>
+<ul class="results">
+{{range .APITokens}}
+<li>
+<code>{{.TokenID}}</code> - <strong>{{.Name}}</strong> (<code>{{.Scope}}</code>) | Created: {{.CreatedAt}} | Expires: {{.ExpiresAt}} | <span class="badge">{{.Status}}</span>
+{{if not .Revoked}}
+<form method="POST" action="/admin/api-tokens/revoke">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="token_id" value="{{.TokenID}}">
+<button type="submit">Revoke API token</button>
 </form>
 {{end}}
 </li>

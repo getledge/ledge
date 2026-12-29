@@ -28,9 +28,13 @@ func (s *Server) semFor(r *http.Request) chan struct{} {
 		}
 		return s.semPublic
 	case "/investigate", "/investigate/search", "/investigate/detail", "/investigate/live",
-		"/admin/sources", "/admin/diagnostics", "/logout":
+		"/admin/sources", "/admin/api-tokens/create", "/admin/api-tokens/revoke", "/admin/diagnostics", "/logout",
+		"/api/v1/query", "/api/v1/live/tail", "/api/v1/live/poll", "/api/v1/sources", "/api/v1/views", "/api/v1/diagnostics":
 		return s.semUI
 	default:
+		if strings.HasPrefix(r.URL.Path, "/api/v1/events/") {
+			return s.semUI
+		}
 		return s.semPublic
 	}
 }
@@ -100,6 +104,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.adminSourcesGET(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/admin/sources":
 		s.adminSourcesPOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/admin/api-tokens/create":
+		s.adminAPITokenCreatePOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/admin/api-tokens/revoke":
+		s.adminAPITokenRevokePOST(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/admin/diagnostics":
 		s.adminDiagnosticsGET(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/investigate":
@@ -114,6 +122,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.ingest(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/batches":
 		s.nativeIngest(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/query":
+		s.apiQueryPOST(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/events/"):
+		s.apiEventGET(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/live/tail":
+		s.apiLiveTailPOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/live/poll":
+		s.apiLivePollPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sources":
+		s.apiSourcesGET(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/views":
+		s.apiViewsGET(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/diagnostics":
+		s.apiDiagnosticsGET(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/logs":
 		s.otlpIngest(w, r)
 	case r.Method == http.MethodGet && len(r.URL.Path) > 8 && r.URL.Path[:8] == "/assets/":

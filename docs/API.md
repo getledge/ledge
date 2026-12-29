@@ -1,0 +1,277 @@
+# Ledge Headless JSON Read API (`v1`)
+
+All examples below use generic synthetic placeholders (`<PUBLIC_HOST>`,
+`<API_READ_TOKEN>`, `<API_OPERATOR_READ_TOKEN>`, `ws_demo_a`, `src_demo_api`).
+Keep real tokens and hostnames outside version control.
+
+## Authentication and Credential Separation
+
+All headless read endpoints authenticate with an `Authorization: Bearer` header:
+
+```text
+Authorization: Bearer <API_READ_TOKEN>
+```
+
+- **Read-only API tokens (`api_tokens`)**: Minted by a workspace operator on
+  `/admin/sources` (`POST /admin/api-tokens/create`). Format is
+  `ledge_ro_<64-hex>`. Only the SHA-256 hash is stored in SQLite; plaintext is
+  shown once at creation time with `Cache-Control: no-store`.
+- **Scopes**:
+  - `read`: workspace-scoped read access to `/api/v1/query`,
+    `/api/v1/events/{id}`, `/api/v1/live/tail`, `/api/v1/live/poll`,
+    `/api/v1/sources`, and `/api/v1/views`. Denied `403 forbidden` on
+    `/api/v1/diagnostics`.
+  - `operator_read`: all `read` endpoints plus `GET /api/v1/diagnostics`.
+- **Local loopback convenience**: When running in local loopback HTTP mode
+  with `read.token`, the server also accepts `read.token` as `ws_demo_a` with
+  `operator_read` scope. Loopback tokens are forbidden in remote TLS+OIDC mode.
+- **Strict credential separation**:
+  - Write `source_tokens` and loopback `write.token` are always rejected with
+    `401 unauthorized` on every `/api/v1/*` read endpoint.
+  - Read `api_tokens` are always rejected with `401` on ingest endpoints
+    (`POST /api/v1/batches`, `POST /v1/logs`, and
+    `POST /api/experimental/skeleton/batches`).
+- **Workspace isolation**: Every query, event lookup, live poll, saved view
+  lookup, source listing, and signed pagination cursor is strictly bound to
+  the token's `workspace_id`.
+- **Per-workspace cap**: Up to `64` active (unrevoked, unexpired) read-only
+  API tokens per workspace.
+
+## Common Headers, Bounds, Rate Limits, and Errors
+
+- **No URL query parameters**: All filter parameters are sent in JSON request
+  bodies (`POST`) or path segments (`/api/v1/events/{id}`). URL query strings
+  are rejected with `400`.
+- **Request bounds**: `POST` bodies require `Content-Type: application/json`,
+  are capped at `64 KiB` (`413 payload_too_large`), and use strict JSON
+  decoding (unknown fields and trailing tokens return `400 invalid_request`).
+- **Response bounds and headers**: Responses are capped at `2 MiB` and always
+  include:
+  - `Content-Type: application/json; charset=utf-8`
+  - `Cache-Control: no-store`
+  - `X-Content-Type-Options: nosniff`
+  - `Referrer-Policy: no-referrer`
+- **Rate limiting**: Bounded per-token token bucket (`20 req/s`, burst `40`).
+  Exceeding the limit returns `429 rate_limited` with `Retry-After`.
+- **Structured error format**:
+
+```json
+{
+  "error": {
+    "code": "invalid_query",
+    "message": "Query validation failed"
+  }
+}
+```
+
+Transient storage or timeout failures during authentication return
+`503 storage_unavailable` with `Retry-After: 5` (never `401`).
+
+---
+
+## Endpoints
+
+### `POST /api/v1/query` (`read`, `operator_read`)
+
+Runs one bounded historical search page (preserving the 100k SQLite VM-step
+budget and signed keyset pagination cursors).
+
+**Request fields** (all optional):
+- `from`, `to` (RFC3339 UTC timestamps, max 7-day window)
+- `preset` (`"5m"`, `"15m"`, `"1h"`, `"24h"`; default `"15m"` when `from`/`to` omitted)
+- `view` (name of a saved view in the token's workspace; returns `404 not_found` if absent)
+- `sources` (`[]string`, max 32)
+- `min_severity` (`int`, `1..24`, default `1`)
+- `terms` (`[]string`, max 8 FTS5 phrase terms)
+- `predicates` (`[]Predicate`, max 8 typed attribute predicates)
+- `trace_id` (32 lowercase hex W3C trace ID)
+- `limit` (`int`, `1..200`, default `200`)
+- `cursor` (opaque signed `next_cursor` from a previous page; may be sent alone)
+
+```bash
+curl -sS -X POST "https://<PUBLIC_HOST>/api/v1/query" \
+  -H "Authorization: Bearer <API_READ_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "preset": "15m",
+    "sources": ["src_demo_api"],
+    "min_severity": 17,
+    "terms": ["timeout"],
+    "limit": 50
+  }'
+```
+
+**Response (`200 OK`)**:
+
+```json
+{
+  "rows": [],
+  "next_cursor": "",
+  "has_more": false,
+  "watermark": 42
+}
+```
+
+**Error mapping**: `400` (`invalid_query`, `cursor_invalid`, `unsupported_path`),
+`403` (`forbidden` on cross-workspace cursor), `404` (`not_found` for unknown
+saved view), `410` (`cursor_expired`), `422` (`query_too_broad`), `429`
+(`rate_limited`), `503` (`storage_unavailable` / `busy`), `504` (`query_timeout`).
+
+---
+
+### `GET /api/v1/events/{id}` (`read`, `operator_read`)
+
+Fetches a single retained event by positive integer `ingest_id` within the
+token's workspace.
+
+```bash
+curl -sS "https://<PUBLIC_HOST>/api/v1/events/42" \
+  -H "Authorization: Bearer <API_READ_TOKEN>"
+```
+
+**Response (`200 OK`)**:
+
+```json
+{
+  "event": {
+    "event_id": "00000000-0000-4000-8000-000000000001",
+    "ingest_id": "42",
+    "source_id": "src_demo_api",
+    "event_time": "2026-07-01T12:00:00Z",
+    "received_at": "2026-07-01T12:00:00.1Z",
+    "severity_number": 9,
+    "severity_text": "INFO",
+    "message": "synthetic event",
+    "attributes": {}
+  }
+}
+```
+
+Returns `400 invalid_event_id` for non-positive or malformed IDs and
+`404 not_found` when the event does not exist in the token's workspace or is
+past retention.
+
+---
+
+### `POST /api/v1/live/tail` (`read`, `operator_read`)
+
+Returns up to `limit` (clamped `1..200`, default `50`) recent retained matching
+events in ascending `ingest_id` order along with the committed `watermark` to
+hand off to `POST /api/v1/live/poll`.
+
+```bash
+curl -sS -X POST "https://<PUBLIC_HOST>/api/v1/live/tail" \
+  -H "Authorization: Bearer <API_READ_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "sources": ["src_demo_api"],
+    "min_severity": 9,
+    "limit": 50
+  }'
+```
+
+**Response (`200 OK`)**:
+
+```json
+{
+  "rows": [],
+  "watermark": 42,
+  "gap": false
+}
+```
+
+---
+
+### `POST /api/v1/live/poll` (`read`, `operator_read`)
+
+Polls committed matching events strictly after `after_id` (`>= 0`) in ascending
+`ingest_id` order.
+
+```bash
+curl -sS -X POST "https://<PUBLIC_HOST>/api/v1/live/poll" \
+  -H "Authorization: Bearer <API_READ_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "after_id": 42,
+    "sources": ["src_demo_api"],
+    "limit": 50
+  }'
+```
+
+**Response (`200 OK`)**:
+
+```json
+{
+  "rows": [],
+  "watermark": 45,
+  "gap": false
+}
+```
+
+If `gap` is `true` (catch-up cap or reader VM-step budget tripped), resync by
+calling `POST /api/v1/live/tail` or running a bounded `POST /api/v1/query`.
+
+---
+
+### `GET /api/v1/sources` (`read`, `operator_read`)
+
+Lists registered sources for the token's workspace.
+
+```bash
+curl -sS "https://<PUBLIC_HOST>/api/v1/sources" \
+  -H "Authorization: Bearer <API_READ_TOKEN>"
+```
+
+**Response (`200 OK`)**:
+
+```json
+{
+  "sources": [
+    {
+      "source_id": "src_demo_api",
+      "service": "demo-api",
+      "environment": "staging",
+      "revoked": false
+    }
+  ]
+}
+```
+
+---
+
+### `GET /api/v1/views` (`read`, `operator_read`)
+
+Lists saved investigation views for the token's workspace.
+
+```bash
+curl -sS "https://<PUBLIC_HOST>/api/v1/views" \
+  -H "Authorization: Bearer <API_READ_TOKEN>"
+```
+
+**Response (`200 OK`)**:
+
+```json
+{
+  "views": [
+    {
+      "name": "recent-errors",
+      "preset": "15m",
+      "min_severity": 17,
+      "sources": ["src_demo_api"],
+      "terms": []
+    }
+  ]
+}
+```
+
+---
+
+### `GET /api/v1/diagnostics` (`operator_read` only)
+
+Returns bounded non-secret server and SQLite operational diagnostics.
+Tokens with `read` scope receive `403 forbidden`.
+
+```bash
+curl -sS "https://<PUBLIC_HOST>/api/v1/diagnostics" \
+  -H "Authorization: Bearer <API_OPERATOR_READ_TOKEN>"
+```

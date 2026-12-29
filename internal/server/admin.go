@@ -1,13 +1,16 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/scott/ledge/internal/model"
 	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
@@ -16,20 +19,35 @@ const (
 	maxAdminRenderedTokens  = 200
 )
 
+type apiTokenView struct {
+	TokenID   string
+	Name      string
+	Scope     string
+	CreatedAt string
+	ExpiresAt string
+	Status    string
+	Revoked   bool
+}
+
 type adminView struct {
-	CSRF             string
-	WorkspaceID      string
-	Subject          string
-	Sources          []sqlite.SourceRecord
-	Tokens           []sqlite.SourceToken
-	TotalSources     int
-	TotalTokens      int
-	SourcesTruncated bool
-	TokensTruncated  bool
-	Notice           string
-	MintedToken      string
-	MintedID         string
-	MintedSrc        string
+	CSRF                string
+	WorkspaceID         string
+	Subject             string
+	Sources             []sqlite.SourceRecord
+	Tokens              []sqlite.SourceToken
+	APITokens           []apiTokenView
+	TotalSources        int
+	TotalTokens         int
+	SourcesTruncated    bool
+	TokensTruncated     bool
+	Notice              string
+	MintedToken         string
+	MintedID            string
+	MintedSrc           string
+	MintedAPIToken      string
+	MintedAPITokenID    string
+	MintedAPITokenName  string
+	MintedAPITokenScope string
 }
 
 func (s *Server) requireOperator(w http.ResponseWriter, r *http.Request) (sqlite.Session, bool) {
@@ -186,6 +204,10 @@ func (s *Server) writeAdminStoreErr(w http.ResponseWriter, err error) {
 		safeError(w, http.StatusConflict, "source_limit", "Source limit reached for workspace", false)
 	case errors.Is(err, sqlite.ErrTokenLimit):
 		safeError(w, http.StatusConflict, "token_limit", "Token limit reached for source", false)
+	case errors.Is(err, sqlite.ErrAPITokenLimit):
+		safeError(w, http.StatusConflict, "token_limit", "API token limit reached", false)
+	case errors.Is(err, model.ErrValidation):
+		safeError(w, http.StatusBadRequest, "invalid_query", "Invalid request", false)
 	case errors.Is(err, sqlite.ErrBusy):
 		w.Header().Set("Retry-After", "5")
 		safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
@@ -195,13 +217,141 @@ func (s *Server) writeAdminStoreErr(w http.ResponseWriter, err error) {
 	}
 }
 
+func (s *Server) requireOperatorPostForm(w http.ResponseWriter, r *http.Request) (sqlite.Session, bool) {
+	sess, ok := s.requireOperator(w, r)
+	if !ok {
+		return sqlite.Session{}, false
+	}
+	if r.Header.Get("Origin") != s.origin {
+		s.diag.authDenied.Add(1)
+		safeError(w, http.StatusForbidden, "forbidden", "Forbidden", false)
+		return sqlite.Session{}, false
+	}
+	if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+		safeError(w, http.StatusUnsupportedMediaType, "unsupported_media", "Unsupported media type", false)
+		return sqlite.Session{}, false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		safeError(w, http.StatusBadRequest, "invalid_query", "Invalid form", false)
+		return sqlite.Session{}, false
+	}
+	if subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(sess.CSRF)) != 1 {
+		s.diag.authDenied.Add(1)
+		safeError(w, http.StatusForbidden, "forbidden", "Forbidden", false)
+		return sqlite.Session{}, false
+	}
+	return sess, true
+}
+
+func (s *Server) adminAPITokenCreatePOST(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireOperatorPostForm(w, r)
+	if !ok {
+		return
+	}
+	name, okName := sqlite.SanitizeLabel(r.PostFormValue("name"))
+	scope := strings.TrimSpace(r.PostFormValue("scope"))
+	if !okName || (scope != sqlite.APIScopeRead && scope != sqlite.APIScopeOperatorRead) {
+		safeError(w, http.StatusBadRequest, "invalid_query", "Invalid API token parameters", false)
+		return
+	}
+	var ttl time.Duration
+	if rawDays := strings.TrimSpace(r.PostFormValue("expiry_days")); rawDays != "" {
+		days, err := strconv.Atoi(rawDays)
+		if err != nil || days < 1 || days > 3650 {
+			safeError(w, http.StatusBadRequest, "invalid_query", "Invalid expiry days", false)
+			return
+		}
+		ttl = time.Duration(days) * 24 * time.Hour
+	}
+	tok, plaintext, err := s.store.CreateAPIToken(r.Context(), sess.WorkspaceID, name, scope, sess.Subject, ttl)
+	if err != nil {
+		s.writeAdminStoreErr(w, err)
+		return
+	}
+	s.renderAdminSourcesWithAPIToken(w, r, sess,
+		"API token created. Copy the token now; it will not be shown again.",
+		plaintext, tok.TokenID, tok.Name, tok.Scope, http.StatusCreated)
+}
+
+func (s *Server) adminAPITokenRevokePOST(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireOperatorPostForm(w, r)
+	if !ok {
+		return
+	}
+	tokID := r.PostFormValue("token_id")
+	if !sqlite.IsValidIdentifier(tokID) {
+		safeError(w, http.StatusBadRequest, "invalid_query", "Invalid token id", false)
+		return
+	}
+	if err := s.store.RevokeAPIToken(r.Context(), sess.WorkspaceID, tokID); err != nil {
+		s.writeAdminStoreErr(w, err)
+		return
+	}
+	s.renderAdminSources(w, r, sess, "API token revoked.", "", "", "", http.StatusOK)
+}
+
+func formatMicroTime(micro int64) string {
+	return time.UnixMicro(micro).UTC().Format("2006-01-02 15:04:05 UTC")
+}
+
+func buildAPITokenViews(tokens []sqlite.APIToken, nowMicro int64) []apiTokenView {
+	out := make([]apiTokenView, 0, len(tokens))
+	for _, tok := range tokens {
+		av := apiTokenView{
+			TokenID:   tok.TokenID,
+			Name:      tok.Name,
+			Scope:     tok.Scope,
+			CreatedAt: formatMicroTime(tok.CreatedAt),
+			ExpiresAt: "never",
+			Status:    "active",
+		}
+		if tok.ExpiresAt != nil {
+			av.ExpiresAt = formatMicroTime(*tok.ExpiresAt)
+		}
+		switch {
+		case tok.RevokedAt != nil:
+			av.Status = "revoked"
+			av.Revoked = true
+		case tok.ExpiresAt != nil && *tok.ExpiresAt <= nowMicro:
+			av.Status = "expired"
+		}
+		out = append(out, av)
+	}
+	return out
+}
+
 func (s *Server) renderAdminSources(w http.ResponseWriter, r *http.Request, sess sqlite.Session, notice, minted, mintedID, mintedSrc string, status int) {
+	s.renderAdminPage(w, r, sess, adminView{
+		Notice:      notice,
+		MintedToken: minted,
+		MintedID:    mintedID,
+		MintedSrc:   mintedSrc,
+	}, status)
+}
+
+func (s *Server) renderAdminSourcesWithAPIToken(w http.ResponseWriter, r *http.Request, sess sqlite.Session, notice, minted, mintedID, mintedName, mintedScope string, status int) {
+	s.renderAdminPage(w, r, sess, adminView{
+		Notice:              notice,
+		MintedAPIToken:      minted,
+		MintedAPITokenID:    mintedID,
+		MintedAPITokenName:  mintedName,
+		MintedAPITokenScope: mintedScope,
+	}, status)
+}
+
+func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sqlite.Session, v adminView, status int) {
 	sources, err := s.store.ListWorkspaceSources(r.Context(), sess.WorkspaceID)
 	if err != nil {
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		return
 	}
 	tokens, err := s.store.ListSourceTokens(r.Context(), sess.WorkspaceID)
+	if err != nil {
+		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
+		return
+	}
+	apiTokens, err := s.store.ListAPITokens(r.Context(), sess.WorkspaceID)
 	if err != nil {
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		return
@@ -218,27 +368,23 @@ func (s *Server) renderAdminSources(w http.ResponseWriter, r *http.Request, sess
 		tokens = tokens[:maxAdminRenderedTokens]
 		tokensTruncated = true
 	}
-	v := adminView{
-		CSRF:             sess.CSRF,
-		WorkspaceID:      sess.WorkspaceID,
-		Subject:          sess.Subject,
-		Sources:          sources,
-		Tokens:           tokens,
-		TotalSources:     totalSources,
-		TotalTokens:      totalTokens,
-		SourcesTruncated: sourcesTruncated,
-		TokensTruncated:  tokensTruncated,
-		Notice:           notice,
-		MintedToken:      minted,
-		MintedID:         mintedID,
-		MintedSrc:        mintedSrc,
-	}
+	v.CSRF = sess.CSRF
+	v.WorkspaceID = sess.WorkspaceID
+	v.Subject = sess.Subject
+	v.Sources = sources
+	v.Tokens = tokens
+	v.TotalSources = totalSources
+	v.TotalTokens = totalTokens
+	v.SourcesTruncated = sourcesTruncated
+	v.TokensTruncated = tokensTruncated
+	v.APITokens = buildAPITokenViews(apiTokens, s.store.AuthNow().UTC().UnixMicro())
 	var bw boundedWriter
 	if err := tmpl.ExecuteTemplate(&bw, "admin-sources", v); err != nil || bw.overflow {
 		// Preserve the one-time minted token banner if list rendering ever overflows.
-		if minted != "" {
+		if v.MintedToken != "" || v.MintedAPIToken != "" {
 			v.Sources = nil
 			v.Tokens = nil
+			v.APITokens = nil
 			v.SourcesTruncated = totalSources > 0
 			v.TokensTruncated = totalTokens > 0
 			bw = boundedWriter{}
@@ -259,22 +405,14 @@ func (s *Server) renderAdminSources(w http.ResponseWriter, r *http.Request, sess
 	_, _ = w.Write(bw.Bytes())
 }
 
-func (s *Server) adminDiagnosticsGET(w http.ResponseWriter, r *http.Request) {
-	sess, ok := s.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	sd, err := s.store.Diagnostics(r.Context())
+func (s *Server) diagnosticsPayload(ctx context.Context, workspaceID string) (map[string]any, error) {
+	sd, err := s.store.Diagnostics(ctx)
 	if err != nil {
-		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
-		return
+		return nil, err
 	}
-	wd := s.wsDiag(sess.WorkspaceID)
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"workspace_id":              sess.WorkspaceID,
+	wd := s.wsDiag(workspaceID)
+	return map[string]any{
+		"workspace_id":              workspaceID,
 		"ingest_accepted":           wd.ingestAccepted.Load(),
 		"ingest_rejected":           wd.ingestRejected.Load(),
 		"ingest_deduped":            wd.ingestDeduped.Load(),
@@ -282,7 +420,23 @@ func (s *Server) adminDiagnosticsGET(w http.ResponseWriter, r *http.Request) {
 		"storage_pressure_rejected": wd.storagePressureRejected.Load(),
 		"auth_denied":               s.diag.authDenied.Load(),
 		"store":                     sd,
-	})
+	}, nil
+}
+
+func (s *Server) adminDiagnosticsGET(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireOperator(w, r)
+	if !ok {
+		return
+	}
+	payload, err := s.diagnosticsPayload(r.Context(), sess.WorkspaceID)
+	if err != nil {
+		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func (s *Server) logoutPOST(w http.ResponseWriter, r *http.Request) {

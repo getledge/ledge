@@ -2,6 +2,7 @@ package server
 
 import (
 	"embed"
+	"fmt"
 	"html/template"
 	"net/http"
 	"strings"
@@ -71,6 +72,55 @@ var tmpl = template.Must(template.New("root").Funcs(template.FuncMap{
 			return "sev-trace"
 		}
 	},
+	"formatBytes": func(b int64) string {
+		if b < 0 {
+			b = 0
+		}
+		switch {
+		case b >= 1<<30:
+			return fmt.Sprintf("%.1f GiB", float64(b)/(1<<30))
+		case b >= 1<<20:
+			return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20))
+		case b >= 1<<10:
+			return fmt.Sprintf("%.1f KiB", float64(b)/(1<<10))
+		default:
+			return fmt.Sprintf("%d B", b)
+		}
+	},
+	"formatDurationSec": func(sec int64) string {
+		if sec <= 0 {
+			return "0s"
+		}
+		if sec < 60 {
+			return fmt.Sprintf("%ds", sec)
+		}
+		if sec < 3600 {
+			return fmt.Sprintf("%dm %ds", sec/60, sec%60)
+		}
+		if sec < 86400 {
+			return fmt.Sprintf("%dh %dm", sec/3600, (sec%3600)/60)
+		}
+		return fmt.Sprintf("%dd %dh", sec/86400, (sec%86400)/3600)
+	},
+	"typeBadgeClass": func(t string) string {
+		switch t {
+		case "integer":
+			return "tb-int"
+		case "string":
+			return "tb-str"
+		case "boolean":
+			return "tb-bool"
+		case "real":
+			return "tb-real"
+		case "null":
+			return "tb-null"
+		default:
+			return "tb-obj"
+		}
+	},
+	"isRedactedVal": func(s string) bool {
+		return strings.Contains(s, "[REDACTED]")
+	},
 }).ParseFS(embedFS, "web/*.html"))
 
 type sourceInfo struct {
@@ -85,6 +135,7 @@ type savedInfo struct {
 }
 
 type view struct {
+	ActiveNav       string
 	CSRF            string
 	Role            string
 	WorkspaceID     string

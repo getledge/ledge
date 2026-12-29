@@ -30,26 +30,36 @@ type apiTokenView struct {
 }
 
 type adminView struct {
-	CSRF                string
-	Role                string
-	WorkspaceID         string
-	Subject             string
-	IsOperator          bool
-	Sources             []sqlite.SourceRecord
-	Tokens              []sqlite.SourceToken
-	APITokens           []apiTokenView
-	TotalSources        int
-	TotalTokens         int
-	SourcesTruncated    bool
-	TokensTruncated     bool
-	Notice              string
-	MintedToken         string
-	MintedID            string
-	MintedSrc           string
-	MintedAPIToken      string
-	MintedAPITokenID    string
-	MintedAPITokenName  string
-	MintedAPITokenScope string
+	ActiveNav               string
+	CSRF                    string
+	Role                    string
+	WorkspaceID             string
+	Subject                 string
+	IsOperator              bool
+	Sources                 []sqlite.SourceRecord
+	Tokens                  []sqlite.SourceToken
+	APITokens               []apiTokenView
+	TotalSources            int
+	ActiveSources           int
+	RevokedSources          int
+	TotalTokens             int
+	ActiveTokens            int
+	SourcesTruncated        bool
+	TokensTruncated         bool
+	Diag                    *sqlite.StoreDiagnostics
+	IngestAccepted          int64
+	IngestRejected          int64
+	IngestDeduped           int64
+	IngestRateLimited       int64
+	StoragePressureRejected int64
+	Notice                  string
+	MintedToken             string
+	MintedID                string
+	MintedSrc               string
+	MintedAPIToken          string
+	MintedAPITokenID        string
+	MintedAPITokenName      string
+	MintedAPITokenScope     string
 }
 
 func (s *Server) requireOperator(w http.ResponseWriter, r *http.Request) (sqlite.Session, bool) {
@@ -359,17 +369,33 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 		return
 	}
 	totalSources := len(sources)
+	activeSources := 0
+	revokedSources := 0
+	for _, src := range sources {
+		if src.RevokedAt != nil {
+			revokedSources++
+		} else {
+			activeSources++
+		}
+	}
 	sourcesTruncated := false
 	if len(sources) > maxAdminRenderedSources {
 		sources = sources[:maxAdminRenderedSources]
 		sourcesTruncated = true
 	}
 	totalTokens := len(tokens)
+	activeTokens := 0
+	for _, tok := range tokens {
+		if tok.RevokedAt == nil {
+			activeTokens++
+		}
+	}
 	tokensTruncated := false
 	if len(tokens) > maxAdminRenderedTokens {
 		tokens = tokens[:maxAdminRenderedTokens]
 		tokensTruncated = true
 	}
+	v.ActiveNav = "sources"
 	v.CSRF = sess.CSRF
 	v.Role = sess.Role
 	v.WorkspaceID = sess.WorkspaceID
@@ -378,10 +404,23 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 	v.Sources = sources
 	v.Tokens = tokens
 	v.TotalSources = totalSources
+	v.ActiveSources = activeSources
+	v.RevokedSources = revokedSources
 	v.TotalTokens = totalTokens
+	v.ActiveTokens = activeTokens
 	v.SourcesTruncated = sourcesTruncated
 	v.TokensTruncated = tokensTruncated
 	v.APITokens = buildAPITokenViews(apiTokens, s.store.AuthNow().UTC().UnixMicro())
+	if sd, derr := s.store.Diagnostics(r.Context()); derr == nil {
+		sdCopy := sd
+		v.Diag = &sdCopy
+	}
+	wd := s.wsDiag(sess.WorkspaceID)
+	v.IngestAccepted = wd.ingestAccepted.Load()
+	v.IngestRejected = wd.ingestRejected.Load()
+	v.IngestDeduped = wd.ingestDeduped.Load()
+	v.IngestRateLimited = wd.ingestRateLimited.Load()
+	v.StoragePressureRejected = wd.storagePressureRejected.Load()
 	var bw boundedWriter
 	if err := tmpl.ExecuteTemplate(&bw, "admin-sources", v); err != nil || bw.overflow {
 		// Preserve the one-time minted token banner if list rendering ever overflows.

@@ -1,30 +1,46 @@
 {{define "detail-body"}}
 <div id="detail-region" data-fragment-kind="detail" data-generation="{{.Generation}}" data-sequence="{{.Sequence}}" data-selection="{{.Selection}}" data-origin="{{.OriginID}}">
 {{if .Detail}}
-<section class="detail" data-event-id="{{.Detail.EventID}}" data-ingest-id="{{.Detail.IngestID}}" data-severity="{{.Detail.SeverityNumber}}" data-time="{{.Detail.EventTime}}" data-source="{{.Detail.SourceID}}">
+<section class="card detail detail-card" data-event-id="{{.Detail.EventID}}" data-ingest-id="{{.Detail.IngestID}}" data-severity="{{.Detail.SeverityNumber}}" data-time="{{.Detail.EventTime}}" data-source="{{.Detail.SourceID}}">
+<div class="panel-header">
+<div class="panel-header-left">
 <h2 id="detail-heading" tabindex="-1"{{if eq .Focus "detail"}} autofocus{{end}}>Event details</h2>
+<span class="severity {{sevClass .Detail.SeverityNumber}}">{{.Detail.SeverityText}} ({{.Detail.SeverityNumber}})</span>
+<span class="src-chip">{{srcLabel .Sources .Detail.SourceID}}</span>
+</div>
 <div class="detail-actions">
-<form method="POST" action="/investigate/search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">
-{{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
-<input type="hidden" name="origin" value="{{.Detail.IngestID}}">
-<button type="submit" id="btn-back">Back to results</button>
-</form>
 <form class="context-form" method="POST" action="/investigate/context" hx-post="/investigate/context" hx-target="#surrounding-region" hx-swap="outerHTML">
 {{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
 <input type="hidden" name="id" value="{{.Detail.IngestID}}">
 <input type="hidden" name="before" value="10">
 <input type="hidden" name="after" value="10">
-<button type="submit" id="btn-surrounding">Surrounding logs (±10)</button>
+<button type="submit" id="btn-surrounding" class="btn-secondary btn-xs">Surrounding logs (±10)</button>
+</form>
+<form method="POST" action="/investigate/search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">
+{{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
+<input type="hidden" name="origin" value="{{.Detail.IngestID}}">
+<button type="submit" id="btn-back" class="btn-secondary btn-xs">Back to results</button>
 </form>
 </div>
-{{template "surrounding-body" .}}
-<dl class="detail-meta">
-<dt>Event time</dt><dd>{{formatUTC .Detail.EventTime "2006-01-02 15:04:05.000000"}} UTC</dd>
-<dt>Received</dt><dd>{{formatUTC .Detail.ReceivedAt "2006-01-02 15:04:05.000000"}} UTC</dd>
-<dt>Severity</dt><dd>{{.Detail.SeverityText}} ({{.Detail.SeverityNumber}})</dd>
-<dt>Source</dt><dd>{{srcLabel .Sources .Detail.SourceID}}</dd>
+</div>
+<div class="detail-body-inner">
+<div class="time-cards">
+<div class="meta-box">
+<div class="meta-k">Event Time (UTC)</div>
+<div class="meta-v">{{formatUTC .Detail.EventTime "2006-01-02 15:04:05.000000"}} UTC</div>
+</div>
+<div class="meta-box">
+<div class="meta-k">Received Time (UTC)</div>
+<div class="meta-v">{{formatUTC .Detail.ReceivedAt "2006-01-02 15:04:05.000000"}} UTC</div>
+</div>
+</div>
+{{if or .Detail.TraceID .Detail.SpanID}}
+<div class="trace-bar">
+<div class="trace-bar-ids">
+{{if .Detail.TraceID}}<span class="trace-label">Trace ID</span> <code class="trace-val">{{.Detail.TraceID}}</code>{{end}}
+{{if .Detail.SpanID}}<span class="trace-label">Span ID</span> <code class="span-val">{{.Detail.SpanID}}</code>{{end}}
+</div>
 {{if .Detail.TraceID}}
-<dt>Trace ID</dt><dd class="trace-meta"><code>{{.Detail.TraceID}}</code>
 <form method="POST" action="/investigate/search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <input type="hidden" name="preset" value="custom">
@@ -35,26 +51,30 @@
 <input type="hidden" name="intent" value="filter">
 <input type="hidden" name="generation" value="{{.Generation}}">
 <input type="hidden" name="sequence" value="{{.Sequence}}">
-<button type="submit" id="btn-filter-trace">Filter by trace</button>
+<button type="submit" id="btn-filter-trace" class="btn-accent btn-xs">Filter by trace</button>
 </form>
-</dd>
 {{end}}
-{{if .Detail.SpanID}}
-<dt>Span ID</dt><dd><code>{{.Detail.SpanID}}</code></dd>
+</div>
 {{end}}
-</dl>
-<p class="detail-message">{{.Detail.Message}}</p>
-<details>
+{{template "surrounding-body" .}}
+<p class="detail-message detail-msg-box {{sevClass .Detail.SeverityNumber}}-border">{{.Detail.Message}}</p>
+<details class="show-full-details">
 <summary id="btn-show-full">Show full</summary>
-<pre class="detail-message">{{.Detail.Message}}</pre>
+<pre class="detail-message-full">{{.Detail.Message}}</pre>
 </details>
-<h3>Attributes</h3>
+<div class="detail-section-head">
+<h3>Typed Attributes</h3>
+<span class="env-tag">redacted before store</span>
+</div>
 <ul class="attrs">
 {{range .Attrs}}
-<li class="attr d{{.Depth}}">
+<li class="attr attr-row d{{.Depth}}">
+<div class="attr-left">
 <span class="key">{{.Key}}</span>
-{{if .Type}}<span class="badge">{{.Type}}</span>{{end}}
-{{if .Display}}<span class="avalue">{{.Display}}</span>{{end}}
+{{if .Type}}<span class="badge type-badge {{typeBadgeClass .Type}}">{{.Type}}</span>{{end}}
+{{if .Display}}<span class="avalue{{if isRedactedVal .Display}} attr-redacted{{end}}">{{.Display}}</span>{{end}}
+</div>
+<div class="attr-right">
 {{if .Filterable}}
 <form method="POST" action="/investigate/search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">
 {{template "frozen" $}}
@@ -63,16 +83,21 @@
 <input type="hidden" name="op" value="{{.Op}}">
 <input type="hidden" name="ptype" value="{{.PType}}">
 <input type="hidden" name="pval" value="{{.PValue}}">
-<button type="submit" id="{{.FilterID}}"{{if ge (len $.PredFields) 8}} disabled{{end}}>Filter</button>
+<button type="submit" class="btn-secondary btn-xs" id="{{.FilterID}}"{{if ge (len $.PredFields) 8}} disabled{{end}}>Filter</button>
 </form>
 {{else if .Unsupported}}
-<button type="button" disabled>Unsupported path</button>
+<button type="button" class="btn-xs" disabled>Unsupported path</button>
 {{end}}
+</div>
 </li>
 {{end}}
 </ul>
-<button type="button" id="btn-copy">Copy JSON</button>
+<div class="detail-section-head">
+<h3>Redacted JSON</h3>
+<button type="button" id="btn-copy" class="btn-accent btn-xs">Copy JSON</button>
+</div>
 <pre id="redacted-json" class="detail-attrs">{{printf "%s" .Detail.Attributes}}</pre>
+</div>
 </section>
 {{end}}
 </div>
@@ -82,11 +107,14 @@
 <div id="surrounding-region" data-fragment-kind="surrounding" data-generation="{{.Generation}}" data-sequence="{{.Sequence}}" data-selection="{{.Selection}}" data-origin="{{.OriginID}}">
 {{if .Surrounding}}
 <section class="surrounding" aria-labelledby="surrounding-heading">
+<div class="surrounding-head">
 <h3 id="surrounding-heading" tabindex="-1"{{if eq .Focus "surrounding"}} autofocus{{end}}>Surrounding logs (±10)</h3>
+<span class="env-tag">{{len .Surrounding.Before}} before · 1 anchor · {{len .Surrounding.After}} after</span>
+</div>
 <ul class="results log-rows surrounding-rows">
 {{range .Surrounding.Before}}
 <li class="log-row surrounding-before" data-ingest-id="{{.IngestID}}" data-severity="{{.SeverityNumber}}" data-time="{{.EventTime}}" data-source="{{.SourceID}}">
-<time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "2006-01-02 15:04:05.000"}} UTC</time>
+<time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "15:04:05.000"}} UTC</time>
 <span class="severity {{sevClass .SeverityNumber}}">{{.SeverityText}}</span>
 <span class="source">{{srcLabel $.Sources .SourceID}}</span>
 <span class="message">{{.Message}}</span>
@@ -95,7 +123,7 @@
 {{end}}
 <li class="log-row surrounding-anchor" aria-current="true" data-ingest-id="{{.Surrounding.Anchor.IngestID}}" data-severity="{{.Surrounding.Anchor.SeverityNumber}}" data-time="{{.Surrounding.Anchor.EventTime}}" data-source="{{.Surrounding.Anchor.SourceID}}">
 <span class="badge anchor-badge">Anchor</span>
-<time class="log-time" datetime="{{.Surrounding.Anchor.EventTime}}">{{formatUTC .Surrounding.Anchor.EventTime "2006-01-02 15:04:05.000"}} UTC</time>
+<time class="log-time" datetime="{{.Surrounding.Anchor.EventTime}}">{{formatUTC .Surrounding.Anchor.EventTime "15:04:05.000"}} UTC</time>
 <span class="severity {{sevClass .Surrounding.Anchor.SeverityNumber}}">{{.Surrounding.Anchor.SeverityText}}</span>
 <span class="source">{{srcLabel $.Sources .Surrounding.Anchor.SourceID}}</span>
 <span class="message">{{.Surrounding.Anchor.Message}}</span>
@@ -103,7 +131,7 @@
 </li>
 {{range .Surrounding.After}}
 <li class="log-row surrounding-after" data-ingest-id="{{.IngestID}}" data-severity="{{.SeverityNumber}}" data-time="{{.EventTime}}" data-source="{{.SourceID}}">
-<time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "2006-01-02 15:04:05.000"}} UTC</time>
+<time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "15:04:05.000"}} UTC</time>
 <span class="severity {{sevClass .SeverityNumber}}">{{.SeverityText}}</span>
 <span class="source">{{srcLabel $.Sources .SourceID}}</span>
 <span class="message">{{.Message}}</span>

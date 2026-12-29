@@ -272,9 +272,6 @@ func TestFormCapKeepsCursorAndFiltersApart(t *testing.T) {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", origin)
-	for _, c := range client.Jar.Cookies(req.URL) {
-		req.AddCookie(c)
-	}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)

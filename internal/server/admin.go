@@ -269,15 +269,7 @@ func (s *Server) logoutPOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.live.dropSession(sess.WorkspaceID, sess.SessionHash)
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookie,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   s.isHTTPS,
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   -1,
-	})
+	s.clearSessionCookie(w)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 

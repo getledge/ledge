@@ -7,14 +7,42 @@ or backup snapshots.
 
 ## 1. Supported target and runtime prerequisites
 
-| Requirement | Supported baseline (Slice 00–10) |
+| Requirement | Supported baseline (Slice 00–11) |
 |---|---|
 | Target platform | `linux/amd64` only (other OS/architectures are untested and unsupported until verified) |
-| Build mode | `CGO_ENABLED=1`, build tags `fts5 sqlite_omit_load_extension` (never `-tags libsqlite3`) |
+| Build mode | `GOTOOLCHAIN=local`, `CGO_ENABLED=1`, `-trimpath`, build tags `fts5 sqlite_omit_load_extension` (never `-tags libsqlite3`) |
 | SQLite engine | Bundled SQLite `3.54.1` via pinned `github.com/mattn/go-sqlite3 v1.14.53` (FTS5 enabled, JSON built in, dynamic extension loading omitted) |
-| C runtime | Native Linux ELF dynamic loader / glibc matching the build target (no universally static binary claim) |
+| C runtime | Native Linux ELF dynamic loader / glibc matching the build target (`libc.so.6`, `libm.so.6`, `/lib64/ld-linux-x86-64.so.2`; **not** a universally static binary) |
 | Storage volume | Local durable filesystem with honest fsync semantics and `flock` support; **never** NFS, SMB, or shared network filesystems |
 | Volume encryption | SQLite files are not encrypted by default; place `<STATE_DIRECTORY>` on an encrypted host volume (e.g., LUKS/dm-crypt) for sensitive logs |
+
+## 1a. Reproducible build, checksum, and runtime verification
+
+Build a versioned `linux/amd64` binary into an output directory **outside** the
+git repository (the script runs `go mod verify`, executes two clean builds with
+isolated `GOCACHE` directories, confirms identical SHA-256 bytes, writes
+`SHA256SUMS`, runs `ledge version`, and reports dynamic glibc dependencies via
+`ldd`):
+
+```bash
+scripts/build-release.sh <VERSION> <RELEASE_OUTPUT_DIR>
+```
+
+Before installing or upgrading any binary, verify its checksum, embedded SQLite
+features (via in-memory `:memory:` probe without creating files), and dynamic
+linker dependencies on the target host:
+
+```bash
+(cd <RELEASE_OUTPUT_DIR> && sha256sum -c SHA256SUMS)
+<RELEASE_OUTPUT_DIR>/ledge-<VERSION>-linux-amd64 version
+<RELEASE_OUTPUT_DIR>/ledge-<VERSION>-linux-amd64 -version
+ldd <RELEASE_OUTPUT_DIR>/ledge-<VERSION>-linux-amd64
+```
+
+Confirm `"sqlite_version": "3.54.1"`, `"fts5_enabled": true`,
+`"json_enabled": true`, and `"cgo_enabled": true`, and confirm `ldd` resolves
+every shared library (`libc.so.6`, `libm.so.6`, `ld-linux-x86-64.so.2`) without
+`not found` entries.
 
 ## 2. Service identity and filesystem permissions
 
@@ -136,6 +164,66 @@ sudo systemctl stop ledge.service
 # Restart and verify persistence
 sudo systemctl restart ledge.service
 curl --fail --silent https://<PUBLIC_HOST>/health
+```
+
+### Local loopback clean-install verification (synthetic)
+
+To verify a freshly built binary in an isolated `0700` local directory (loopback
+HTTP only; synthetic `read.token` and `write.token` are auto-generated with mode
+`0600` inside `<STATE_DIRECTORY>`):
+
+```bash
+umask 077
+mkdir -p <STATE_DIRECTORY> && chmod 0700 <STATE_DIRECTORY>
+<RELEASE_OUTPUT_DIR>/ledge-<VERSION>-linux-amd64 \
+  -state <STATE_DIRECTORY> \
+  -listen 127.0.0.1:<PORT> &
+LEDGE_PID=$!
+
+# 1. Readiness check
+curl --fail --silent http://127.0.0.1:<PORT>/health
+
+# 2. Authenticate a local operator session and extract the session-bound CSRF token
+COOKIE_JAR="<TEMP_DIR>/cookies.txt"
+READ_TOK=$(cat <STATE_DIRECTORY>/read.token)
+curl --fail --silent -c "$COOKIE_JAR" \
+  -H "Origin: http://127.0.0.1:<PORT>" \
+  --data-urlencode "token=$READ_TOK" \
+  http://127.0.0.1:<PORT>/login
+CSRF=$(curl --fail --silent -b "$COOKIE_JAR" http://127.0.0.1:<PORT>/investigate \
+  | sed -n 's/.*name="csrf" value="\([0-9a-f]\{64\}\)".*/\1/p' | head -n 1)
+
+# 3. Search historical logs (/investigate/search) and inspect one event (/investigate/detail)
+curl --fail --silent -b "$COOKIE_JAR" \
+  -H "Origin: http://127.0.0.1:<PORT>" -H "HX-Request: true" \
+  --data-urlencode "csrf=$CSRF" --data-urlencode "preset=15m" \
+  --data-urlencode "source=src_demo_api" --data-urlencode "severity=1" \
+  --data-urlencode "term=<MARKER_TOKEN>" \
+  http://127.0.0.1:<PORT>/investigate/search
+
+curl --fail --silent -b "$COOKIE_JAR" \
+  -H "Origin: http://127.0.0.1:<PORT>" -H "HX-Request: true" \
+  --data-urlencode "csrf=$CSRF" --data-urlencode "preset=15m" \
+  --data-urlencode "source=src_demo_api" --data-urlencode "severity=1" \
+  --data-urlencode "id=<INGEST_ID>" \
+  http://127.0.0.1:<PORT>/investigate/detail
+
+# 4. Start Live tail, emit a new event, and poll /investigate/live
+curl --fail --silent -D "<TEMP_DIR>/live_start.hdr" -b "$COOKIE_JAR" \
+  -H "Origin: http://127.0.0.1:<PORT>" -H "HX-Request: true" \
+  --data-urlencode "csrf=$CSRF" --data-urlencode "intent=start" \
+  --data-urlencode "client=dryrunclient1" --data-urlencode "live_gen=1" \
+  --data-urlencode "source=src_demo_api" --data-urlencode "severity=1" \
+  http://127.0.0.1:<PORT>/investigate/live
+# (Extract X-Live-Cursor-Received, X-Live-Cursor-Id, X-Live-As-Of from live_start.hdr,
+#  emit a new event, wait >=250ms, then POST intent=poll with those cursor fields.)
+
+# 5. Graceful stop and restart to prove persistence across process restarts
+kill -TERM "$LEDGE_PID" && wait "$LEDGE_PID"
+<RELEASE_OUTPUT_DIR>/ledge-<VERSION>-linux-amd64 \
+  -state <STATE_DIRECTORY> \
+  -listen 127.0.0.1:<PORT> &
+LEDGE_PID=$!
 ```
 
 ## 5. Retention, checkpoint pressure, and disk guard behavior

@@ -161,3 +161,53 @@ func TestBackupAndRestoreCLISubcommands(t *testing.T) {
 		t.Fatal("expected restore onto non-empty dir to fail")
 	}
 }
+
+func TestVersionCLIAndSQLiteFeatures(t *testing.T) {
+	origVersion, origCommit, origBuildTime := Version, Commit, BuildTime
+	t.Cleanup(func() {
+		Version, Commit, BuildTime = origVersion, origCommit, origBuildTime
+	})
+
+	Version = "v0.11.0-test"
+	Commit = "abc1234"
+	BuildTime = "2026-12-29T00:00:00Z"
+
+	var out bytes.Buffer
+	if err := runVersionCLI(&out); err != nil {
+		t.Fatalf("runVersionCLI failed: %v", err)
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatalf("unmarshal raw version json: %v (%s)", err, out.String())
+	}
+	requiredKeys := []string{
+		"version", "commit", "build_time", "go_version", "goos", "goarch",
+		"sqlite_version", "sqlite_source_id", "fts5_enabled", "json_enabled", "cgo_enabled",
+	}
+	for _, k := range requiredKeys {
+		if _, ok := raw[k]; !ok {
+			t.Fatalf("missing required version json field %q in %s", k, out.String())
+		}
+	}
+
+	var info VersionInfo
+	if err := json.Unmarshal(out.Bytes(), &info); err != nil {
+		t.Fatalf("unmarshal VersionInfo: %v", err)
+	}
+	if info.Version != "v0.11.0-test" || info.Commit != "abc1234" || info.BuildTime != "2026-12-29T00:00:00Z" {
+		t.Fatalf("unexpected build metadata: %+v", info)
+	}
+	if info.SQLiteVersion != "3.54.1" {
+		t.Fatalf("sqlite_version=%q want 3.54.1", info.SQLiteVersion)
+	}
+	if info.SQLiteSourceID == "" {
+		t.Fatal("expected non-empty sqlite_source_id")
+	}
+	if !info.FTS5Enabled || !info.JSONEnabled || !info.CGOEnabled {
+		t.Fatalf("expected fts5, json, and cgo enabled: %+v", info)
+	}
+	if info.GoVersion == "" || info.GOOS == "" || info.GOARCH == "" {
+		t.Fatalf("expected non-empty go runtime fields: %+v", info)
+	}
+}

@@ -62,11 +62,15 @@ See [`examples/otlpservice/main.go`](../examples/otlpservice/main.go):
 ```bash
 umask 077
 BUILD_DIR=$(mktemp -d); STATE_DIR=$(mktemp -d); chmod 700 "$STATE_DIR"
-CGO_ENABLED=1 go build -tags "fts5 sqlite_omit_load_extension" -o "$BUILD_DIR/ledge" ./cmd/ledge
+scripts/build-release.sh v0.11.0 "$BUILD_DIR"
 go build -o "$BUILD_DIR/otlpservice" ./examples/otlpservice
 
-"$BUILD_DIR/ledge" -state "$STATE_DIR" -listen 127.0.0.1:<PORT> &
-"$BUILD_DIR/otlpservice" -endpoint http://127.0.0.1:<PORT> -token-file "$STATE_DIR/write.token" -events 5
+"$BUILD_DIR/ledge-v0.11.0-linux-amd64" -state "$STATE_DIR" -listen 127.0.0.1:<PORT> &
+"$BUILD_DIR/otlpservice" \
+  -endpoint http://127.0.0.1:<PORT> \
+  -token-file "$STATE_DIR/write.token" \
+  -marker "<MARKER_TOKEN>" \
+  -events 5
 
 # Safe disable (local logging only):
 "$BUILD_DIR/otlpservice" -events 2

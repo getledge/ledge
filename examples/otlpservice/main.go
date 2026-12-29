@@ -40,6 +40,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	endpoint := fs.String("endpoint", "", "Ledge OTLP base URL (e.g. http://127.0.0.1:<PORT> or https://<PUBLIC_HOST>); empty disables remote export")
 	tokenFile := fs.String("token-file", "", "0600 file holding the write-only source token")
 	secretFile := fs.String("secret-file", "", "optional file of extra literal secrets to scrub, one per line")
+	marker := fs.String("marker", "", "optional synthetic marker token included in emitted messages")
 	events := fs.Int("events", 5, "synthetic log events to emit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -73,8 +74,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	})
 	baseCtx := trace.ContextWithSpanContext(context.Background(), spanCtx)
 
+	msg := "synthetic otlp request completed"
+	if *marker != "" {
+		msg = msg + " " + *marker
+	}
 	for i := 0; i < *events; i++ {
-		logger.InfoContext(baseCtx, "synthetic otlp request completed",
+		logger.InfoContext(baseCtx, msg,
 			slog.Group("task", "attempt", i+1, "ok", true),
 			"duration_ms", 2.5,
 			"password", "never-sent-synthetic-secret",

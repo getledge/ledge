@@ -953,11 +953,11 @@ func TestOnlineBackupConcurrentWritesAndRestoreIsolation(t *testing.T) {
 	if err != nil || mem.Role != RoleOperator || mem.WorkspaceID != "ws_demo_a" {
 		t.Fatalf("restored membership mismatch: %+v err=%v", mem, err)
 	}
-	// Pre-restore cursor MUST be rejected because cursor_epoch rotated!
+	// Pre-restore cursor MUST be rejected because both cursor_epoch and cursor_mac rotated!
 	qWithOldCursor := qCursor
 	qWithOldCursor.Cursor = firstPage.Next
-	if _, err := restoredStore.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_a"}, qWithOldCursor); !errors.Is(err, ErrCursorExpired) {
-		t.Fatalf("pre-restore cursor on restored DB: got %v want ErrCursorExpired", err)
+	if _, err := restoredStore.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_a"}, qWithOldCursor); !errors.Is(err, ErrCursorInvalid) {
+		t.Fatalf("pre-restore cursor on restored DB: got %v want ErrCursorInvalid", err)
 	}
 	// Fresh FTS search works on restored DB.
 	qFresh := qCursor
@@ -965,5 +965,534 @@ func TestOnlineBackupConcurrentWritesAndRestoreIsolation(t *testing.T) {
 	freshPage, err := restoredStore.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_a"}, qFresh)
 	if err != nil || len(freshPage.Rows) != 10 {
 		t.Fatalf("fresh search on restored DB: len=%d err=%v", len(freshPage.Rows), err)
+	}
+}
+
+func TestRetentionLagRefreshUnderWriterSaturationAndLoopStartup(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(filepath.Join(dir, "ledge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.SetDiskStatFunc(func(string) (DiskStat, error) {
+		return DiskStat{FreeBytes: 50 << 30, TotalBytes: 100 << 30}, nil
+	})
+
+	ctx := context.Background()
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return t0 })
+	scope := model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_demo_api"}
+	mustCommitBatchN(t, s, scope, "41000000-0000-4000-8000-000000000001", 20, "satlog", t0)
+
+	// Verify idx_receipts_expiry exists and ReceiptsRetained is populated.
+	var idxCount int
+	if err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_receipts_expiry'`).Scan(&idxCount); err != nil || idxCount != 1 {
+		t.Fatalf("expected idx_receipts_expiry index, got count=%d err=%v", idxCount, err)
+	}
+	retRes, err := s.RetainOnce(ctx)
+	if err != nil || retRes.ReceiptsRetained != 1 {
+		t.Fatalf("expected ReceiptsRetained=1 before expiry, got %+v err=%v", retRes, err)
+	}
+
+	// Advance clock past 7d + 20m (> 10m lag alarm threshold).
+	tExp := t0.Add(7*24*time.Hour + 20*time.Minute)
+	s.SetClock(func() time.Time { return tExp })
+
+	// Saturate the writer so RetainOnce fails on writer submission (context timeout / ErrBusy).
+	writerStarted := make(chan struct{})
+	writerRelease := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		_ = s.SubmitMaintenance(context.Background(), 1, func(ctx context.Context) error {
+			close(writerStarted)
+			<-writerRelease
+			return nil
+		})
+	}()
+	<-writerStarted
+
+	shortCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	res, err := s.RetainOnce(shortCtx)
+	cancel()
+	if err == nil {
+		close(writerRelease)
+		<-writerDone
+		t.Fatal("expected RetainOnce to fail while writer is saturated")
+	}
+	// Even on error path, RetainOnce MUST have refreshed lag and activated alarmActive!
+	if !res.AlarmActive || res.LagSeconds < 1200 || !s.RetentionAlarmActive() {
+		close(writerRelease)
+		<-writerDone
+		t.Fatalf("expected alarmActive=true and lag>=1200s on writer saturation error path, got res=%+v active=%v", res, s.RetentionAlarmActive())
+	}
+
+	close(writerRelease)
+	<-writerDone
+
+	// Ingest must be throttled with ErrStoragePressure while alarm is active.
+	raw, _ := json.Marshal(model.Batch{
+		Version: model.NativeVersion,
+		BatchID: "41000000-0000-4000-8000-000000000002",
+		Events: []model.Event{{
+			EventID:        "41000000-0000-4000-8000-000000000002",
+			EventTime:      tExp.Format(time.RFC3339Nano),
+			SeverityNumber: 9,
+			SeverityText:   "INFO",
+			Message:        "blocked by pressure",
+			Attributes:     json.RawMessage(`{}`),
+		}},
+	})
+	b, _ := model.ValidateNative(raw)
+	if _, err := s.CommitNative(ctx, scope, b, len(raw)); !errors.Is(err, ErrStoragePressure) {
+		t.Fatalf("expected ErrStoragePressure after writer-saturated RetainOnce, got %v", err)
+	}
+
+	// Prove retentionLoop refreshes lag immediately at startup (before the first interval elapses).
+	s.retention.mu.Lock()
+	s.retention.alarmActive = false
+	s.retention.lagSeconds = 0
+	s.retention.mu.Unlock()
+
+	s.StartRetentionLoop(10 * time.Minute)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !s.RetentionAlarmActive() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.StopRetentionLoop()
+	if !s.RetentionAlarmActive() {
+		t.Fatal("retentionLoop did not refresh lag alarm immediately at startup")
+	}
+}
+
+func TestBurstCheckpointCooldownAndConfigClamping(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "ledge.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.SetDiskStatFunc(func(string) (DiskStat, error) {
+		return DiskStat{FreeBytes: 50 << 30, TotalBytes: 100 << 30}, nil
+	})
+
+	ctx := context.Background()
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return t0 })
+
+	// Verify WALSoftLimitBytes <= WALHardLimitBytes is enforced.
+	cfg := DefaultCheckpointConfig()
+	cfg.WALSoftLimitBytes = 128 << 20
+	cfg.WALHardLimitBytes = 64 << 20
+	cfg.BurstWriteThreshold = 2
+	cfg.BurstCooldown = 250 * time.Millisecond
+	cfg.ReaderPauseCooldown = 250 * time.Millisecond
+	cfg.MaxReaderPause = 300 * time.Millisecond
+	s.SetCheckpointConfig(cfg)
+	gotCfg, _ := s.checkpointConfig()
+	if gotCfg.WALSoftLimitBytes > gotCfg.WALHardLimitBytes {
+		t.Fatalf("expected WALSoftLimitBytes (%d) <= WALHardLimitBytes (%d)", gotCfg.WALSoftLimitBytes, gotCfg.WALHardLimitBytes)
+	}
+
+	// Drain any pending burst signal, then verify burst reset + cooldown.
+	select {
+	case <-s.ckpt.burstCh:
+	default:
+	}
+
+	s.noteWriteCommit()
+	s.noteWriteCommit()
+	select {
+	case <-s.ckpt.burstCh:
+	default:
+		t.Fatal("expected first burst signal after threshold writes")
+	}
+	s.ckpt.mu.Lock()
+	afterDispatch := s.ckpt.writesSinceCheckpoint
+	s.ckpt.mu.Unlock()
+	if afterDispatch != 0 {
+		t.Fatalf("writesSinceCheckpoint not reset on burst dispatch: got %d want 0", afterDispatch)
+	}
+
+	// Subsequent writes inside BurstCooldown must NOT trigger another burst.
+	for i := 0; i < 10; i++ {
+		s.noteWriteCommit()
+	}
+	select {
+	case <-s.ckpt.burstCh:
+		t.Fatal("burst signal fired again during BurstCooldown")
+	default:
+	}
+
+	// After BurstCooldown elapses, next write triggers burst again.
+	time.Sleep(270 * time.Millisecond)
+	s.noteWriteCommit()
+	select {
+	case <-s.ckpt.burstCh:
+	default:
+		t.Fatal("expected burst signal after BurstCooldown elapsed")
+	}
+
+	// Verify ReaderPauseCooldown prevents back-to-back readers.pause() windows under pressure.
+	scope := model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_demo_api"}
+	mustCommitBatchN(t, s, scope, "42000000-0000-4000-8000-000000000001", 20, "pausecool", t0)
+
+	// Hold an external reader so checkpoint stays busy and pressure remains active.
+	roU := url.URL{Scheme: "file", Path: dbPath}
+	roQ := roU.Query()
+	roQ.Set("mode", "ro")
+	roQ.Set("_query_only", "on")
+	roU.RawQuery = roQ.Encode()
+	blockerDB, err := sql.Open("sqlite3", roU.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blockerDB.Close()
+	blockerTx, err := blockerDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blockerTx.Rollback()
+	var cnt int
+	_ = blockerTx.QueryRowContext(ctx, `SELECT COUNT(*) FROM logs`).Scan(&cnt)
+	mustCommitBatchN(t, s, scope, "42000000-0000-4000-8000-000000000002", 20, "pausecool2", t0)
+
+	s.SetClock(func() time.Time { return t0.Add(45 * time.Second) })
+	r1, err := s.CheckpointOnce(ctx)
+	if err != nil || !r1.ReaderPaused {
+		t.Fatalf("first pressure checkpoint should pause readers: res=%+v err=%v", r1, err)
+	}
+	// Immediate second pressure checkpoint must skip readers.pause() due to ReaderPauseCooldown.
+	r2, err := s.CheckpointOnce(ctx)
+	if err != nil {
+		t.Fatalf("second pressure checkpoint err: %v", err)
+	}
+	if r2.ReaderPaused {
+		t.Fatalf("second pressure checkpoint paused readers inside ReaderPauseCooldown: %+v", r2)
+	}
+}
+
+func TestReaderGateDeadlineCauseAndWithReaderRouting(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(filepath.Join(dir, "ledge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// 1. Verify cancelOverDeadline sets context.DeadlineExceeded cause -> ErrQueryTimeout.
+	g := newReaderGate()
+	rctx, release, err := g.acquire(context.Background())
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer release()
+	if n := g.cancelOverDeadline(time.Now().Add(queryTimeout + time.Second)); n != 1 {
+		t.Fatalf("expected 1 canceled reader, got %d", n)
+	}
+	if !errors.Is(context.Cause(rctx), context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded cause, got %v (err=%v)", context.Cause(rctx), rctx.Err())
+	}
+	if mapped := mapReadErr(rctx, rctx.Err()); !errors.Is(mapped, ErrQueryTimeout) {
+		t.Fatalf("mapReadErr for cancelOverDeadline: got %v want ErrQueryTimeout", mapped)
+	}
+
+	// Verify Detail() maps a cause=DeadlineExceeded context to ErrQueryTimeout (not ErrStorage).
+	cctx, cancelCause := context.WithCancelCause(context.Background())
+	cancelCause(context.DeadlineExceeded)
+	if _, err := s.Detail(cctx, model.Scope{WorkspaceID: "ws_demo_a"}, "1"); !errors.Is(err, ErrQueryTimeout) {
+		t.Fatalf("Detail with DeadlineExceeded cause: got %v want ErrQueryTimeout", err)
+	}
+
+	// 2. Verify ListSources, ListViews, and Watermark all go through readerGate (block while paused and time out with ErrQueryTimeout).
+	unpause := s.readers.pause()
+	defer unpause()
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := s.ListSources(shortCtx, "ws_demo_a"); !errors.Is(err, ErrQueryTimeout) {
+		t.Fatalf("ListSources while readerGate paused: got %v want ErrQueryTimeout", err)
+	}
+	shortCtx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel2()
+	if _, err := s.ListViews(shortCtx2, "ws_demo_a"); !errors.Is(err, ErrQueryTimeout) {
+		t.Fatalf("ListViews while readerGate paused: got %v want ErrQueryTimeout", err)
+	}
+	shortCtx3, cancel3 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel3()
+	if _, err := s.Watermark(shortCtx3); !errors.Is(err, ErrQueryTimeout) {
+		t.Fatalf("Watermark while readerGate paused: got %v want ErrQueryTimeout", err)
+	}
+}
+
+func TestStreamingMultiChunkBackupCollisionAndCursorMACRotation(t *testing.T) {
+	baseDir := t.TempDir()
+	stateDir := filepath.Join(baseDir, "state")
+	backupDir := filepath.Join(baseDir, "backups")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(filepath.Join(stateDir, "ledge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.SetDiskStatFunc(func(string) (DiskStat, error) {
+		return DiskStat{FreeBytes: 50 << 30, TotalBytes: 100 << 30}, nil
+	})
+
+	ctx := context.Background()
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return t0 })
+	scope := model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_demo_api"}
+
+	// Commit enough data to exceed 2 MiB (>2 streaming 1 MiB chunks).
+	bigPad := strings.Repeat("m", 4000)
+	for bIdx := 0; bIdx < 32; bIdx++ {
+		events := make([]model.Event, 20)
+		for j := range events {
+			events[j] = model.Event{
+				EventID:        fmt.Sprintf("43000000-%04x-4000-8000-%012x", bIdx, j+1),
+				EventTime:      t0.Add(time.Duration(bIdx*20+j) * time.Millisecond).Format(time.RFC3339Nano),
+				SeverityNumber: 9,
+				SeverityText:   "INFO",
+				Message:        fmt.Sprintf("multichunk-%d-%d %s", bIdx, j, bigPad),
+				Attributes:     json.RawMessage(`{"chunk":"multi"}`),
+			}
+		}
+		raw, _ := json.Marshal(model.Batch{
+			Version: model.NativeVersion,
+			BatchID: fmt.Sprintf("43000000-0000-4000-8000-%012x", bIdx+1),
+			Events:  events,
+		})
+		b, err := model.ValidateNative(raw)
+		if err != nil {
+			t.Fatalf("validate batch %d: %v", bIdx, err)
+		}
+		if _, err := s.CommitNative(ctx, scope, b, len(raw)); err != nil {
+			t.Fatalf("commit batch %d: %v", bIdx, err)
+		}
+	}
+
+	// Backup at cursor_epoch = 1.
+	key := testBackupKey(t)
+	man, err := s.OnlineBackup(ctx, BackupConfig{
+		DestDir:    backupDir,
+		Key:        key,
+		BackupName: "multichunk-snap",
+	})
+	if err != nil {
+		t.Fatalf("multi-chunk backup failed: %v", err)
+	}
+	if man.PlaintextBytes <= 2<<20 {
+		t.Fatalf("expected >2 MiB plaintext DB for multi-chunk test, got %d bytes", man.PlaintextBytes)
+	}
+	if man.ChunkBytes != backupChunkBytes {
+		t.Fatalf("expected ChunkBytes=%d, got %d", backupChunkBytes, man.ChunkBytes)
+	}
+
+	snapPath := filepath.Join(backupDir, man.SnapshotFile)
+	manPath := filepath.Join(backupDir, man.ManifestFile)
+	origSnap, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origMan, err := os.ReadFile(manPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// DestDir collision refusal: a second backup with the same BackupName MUST fail
+	// and MUST NOT overwrite the existing verified snapshot or manifest!
+	if _, err := s.OnlineBackup(ctx, BackupConfig{
+		DestDir:    backupDir,
+		Key:        key,
+		BackupName: "multichunk-snap",
+	}); err == nil {
+		t.Fatal("expected duplicate BackupName in DestDir to fail instead of overwriting")
+	}
+	afterSnap, _ := os.ReadFile(snapPath)
+	afterMan, _ := os.ReadFile(manPath)
+	if !bytes.Equal(origSnap, afterSnap) || !bytes.Equal(origMan, afterMan) {
+		t.Fatal("colliding backup modified prior verified snapshot or manifest")
+	}
+
+	// Epoch-collision attack regression test:
+	// 1. Live DB rotates cursor_epoch from 1 -> 2 (keeping original cursor_mac K1).
+	// 2. Live DB issues a valid epoch-2 cursor C2 signed with K1.
+	// 3. Restore the epoch-1 snapshot -> advances cursor_epoch 1 -> 2 AND rotates cursor_mac K1 -> K2!
+	// 4. Presenting epoch-2 cursor C2 to the restored DB (which is ALSO at epoch 2!) MUST FAIL!
+	if err := s.RotateCursorEpoch(ctx); err != nil {
+		t.Fatalf("rotate live cursor_epoch: %v", err)
+	}
+	qEpoch2 := model.Query{
+		Sources:     []string{"src_demo_api"},
+		From:        t0.Add(-time.Hour).Format(time.RFC3339),
+		To:          t0.Add(time.Hour).Format(time.RFC3339),
+		MinSeverity: 1,
+		Limit:       10,
+	}
+	pageEpoch2, err := s.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_a"}, qEpoch2)
+	if err != nil || pageEpoch2.Next == "" {
+		t.Fatalf("expected epoch-2 cursor on live store: len=%d next=%q err=%v", len(pageEpoch2.Rows), pageEpoch2.Next, err)
+	}
+
+	// Reject trailing JSON tokens in manifest.
+	trailingManPath := filepath.Join(baseDir, "trailing.manifest.json")
+	if err := os.WriteFile(trailingManPath, append(append([]byte(nil), origMan...), []byte(`{"extra":1}`)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreFromBackup(ctx, RestoreConfig{
+		ManifestPath: trailingManPath,
+		SnapshotPath: snapPath,
+		TargetDir:    filepath.Join(baseDir, "restore-trailing"),
+		Key:          key,
+	}); !errors.Is(err, ErrRestoreVerification) {
+		t.Fatalf("expected trailing JSON manifest rejection, got %v", err)
+	}
+
+	// Reject invalid DBFileName ("." / ".." / path separator) and TargetDir containing -journal.
+	for _, badName := range []string{".", "..", "sub/ledge.db", `sub\ledge.db`} {
+		if _, err := RestoreFromBackup(ctx, RestoreConfig{
+			ManifestPath: manPath,
+			TargetDir:    filepath.Join(baseDir, "restore-badname"),
+			DBFileName:   badName,
+			Key:          key,
+		}); !errors.Is(err, ErrBackupInvalidConfig) {
+			t.Fatalf("DBFileName %q: got %v want ErrBackupInvalidConfig", badName, err)
+		}
+	}
+	journalDir := filepath.Join(baseDir, "restore-journal")
+	if err := os.MkdirAll(journalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(journalDir, "ledge.db-journal"), []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreFromBackup(ctx, RestoreConfig{
+		ManifestPath: manPath,
+		TargetDir:    journalDir,
+		Key:          key,
+	}); !errors.Is(err, ErrRestoreTargetNotEmpty) {
+		t.Fatalf("TargetDir with -journal: got %v want ErrRestoreTargetNotEmpty", err)
+	}
+
+	// Restore the >2 MiB multi-chunk epoch-1 snapshot into a clean directory.
+	restoreDir := filepath.Join(baseDir, "restored-multichunk")
+	rep, err := RestoreFromBackup(ctx, RestoreConfig{
+		ManifestPath: manPath,
+		TargetDir:    restoreDir,
+		Key:          key,
+	})
+	if err != nil {
+		t.Fatalf("multi-chunk restore failed: %v", err)
+	}
+	if rep.OldCursorEpoch != "1" || rep.NewCursorEpoch != "2" {
+		t.Fatalf("expected epoch 1 -> 2 on restore, got %q -> %q", rep.OldCursorEpoch, rep.NewCursorEpoch)
+	}
+	if walSize := fileSizeBytes(rep.TargetDBPath + "-wal"); walSize != 0 {
+		t.Fatalf("expected empty WAL after restore TRUNCATE checkpoint, got %d bytes", walSize)
+	}
+
+	restored, err := Open(rep.TargetDBPath)
+	if err != nil {
+		t.Fatalf("open restored multi-chunk DB: %v", err)
+	}
+	defer restored.Close()
+	restored.SetClock(func() time.Time { return t0 })
+
+	qReplay := qEpoch2
+	qReplay.Cursor = pageEpoch2.Next
+	if _, err := restored.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_a"}, qReplay); !errors.Is(err, ErrCursorInvalid) {
+		t.Fatalf("old epoch-2 cursor MUST be rejected after cursor_mac rotation on restore, got %v want ErrCursorInvalid", err)
+	}
+}
+
+func TestSymlinkAndPermRefusalOnKeyManifestAndDB(t *testing.T) {
+	base := t.TempDir()
+
+	// 1. Key file: reject symlink and reject execute bit (0700).
+	realKey := filepath.Join(base, "real.key")
+	keyBytes := testBackupKey(t)
+	if err := os.WriteFile(realKey, keyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkKey := filepath.Join(base, "link.key")
+	if err := os.Symlink(realKey, linkKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseBackupKeyFile(linkKey); err == nil {
+		t.Fatal("ParseBackupKeyFile must refuse symlink key file")
+	}
+	execKey := filepath.Join(base, "exec.key")
+	if err := os.WriteFile(execKey, keyBytes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseBackupKeyFile(execKey); err == nil {
+		t.Fatal("ParseBackupKeyFile must refuse executable (0700) key file")
+	}
+
+	// 2. DB file and sidecar symlink refusal on Open.
+	dbDir := filepath.Join(base, "state-symlink")
+	if err := os.MkdirAll(dbDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	decoy := filepath.Join(base, "decoy.db")
+	if err := os.WriteFile(decoy, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkDB := filepath.Join(dbDir, "ledge.db")
+	if err := os.Symlink(decoy, linkDB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(linkDB); err == nil {
+		t.Fatal("Open must refuse symlink DB file")
+	}
+
+	walDir := filepath.Join(base, "state-wal-symlink")
+	if err := os.MkdirAll(walDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	walDecoy := filepath.Join(base, "decoy-wal")
+	if err := os.WriteFile(walDecoy, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(walDecoy, filepath.Join(walDir, "ledge.db-wal")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(filepath.Join(walDir, "ledge.db")); err == nil {
+		t.Fatal("Open must refuse symlink -wal sidecar")
+	}
+
+	// 3. Manifest and snapshot symlink refusal on RestoreFromBackup.
+	realMan := filepath.Join(base, "real.manifest.json")
+	if err := os.WriteFile(realMan, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkMan := filepath.Join(base, "link.manifest.json")
+	if err := os.Symlink(realMan, linkMan); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreFromBackup(context.Background(), RestoreConfig{
+		ManifestPath: linkMan,
+		TargetDir:    filepath.Join(base, "restore-symlink-man"),
+		Key:          keyBytes,
+	}); !errors.Is(err, ErrRestoreVerification) {
+		t.Fatalf("RestoreFromBackup must refuse symlink manifest: got %v", err)
 	}
 }

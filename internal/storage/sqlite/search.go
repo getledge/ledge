@@ -351,12 +351,12 @@ func mapReadErr(ctx context.Context, err error) error {
 		return nil
 	}
 	if errors.Is(err, ErrCursorExpired) || errors.Is(err, ErrCursorInvalid) || errors.Is(err, ErrCursorScope) ||
-		errors.Is(err, ErrTooBroad) || errors.Is(err, ErrStorage) || errors.Is(err, ErrUnauthorized) ||
-		errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) ||
+		errors.Is(err, ErrTooBroad) || errors.Is(err, ErrQueryTimeout) || errors.Is(err, ErrStorage) ||
+		errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) ||
 		errors.Is(err, model.ErrValidation) || errors.Is(err, model.ErrUnsupportedPath) {
 		return err
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 		return ErrQueryTimeout
 	}
 	if errors.Is(err, context.Canceled) {
@@ -364,7 +364,7 @@ func mapReadErr(ctx context.Context, err error) error {
 	}
 	var se sqlite3.Error
 	if errors.As(err, &se) && se.Code == sqlite3.ErrInterrupt {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			return ErrQueryTimeout
 		}
 		if ctx.Err() != nil {

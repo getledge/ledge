@@ -10,6 +10,10 @@ import (
 )
 
 func connect(dsn string, read bool) (*sql.DB, error) {
+	return connectTracked(dsn, read, nil)
+}
+
+func connectTracked(dsn string, read bool, tracker *progressTracker) (*sql.DB, error) {
 	u, err := url.Parse(dsn)
 	if err != nil {
 		return nil, err
@@ -33,9 +37,14 @@ func connect(dsn string, read bool) (*sql.DB, error) {
 
 	u.RawQuery = params.Encode()
 
-	db, err := sql.Open(sqliteDriver, u.String())
-	if err != nil {
-		return nil, err
+	var db *sql.DB
+	if tracker != nil {
+		db = sql.OpenDB(tracker.connector(u.String()))
+	} else {
+		db, err = sql.Open(sqliteDriver, u.String())
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if read {

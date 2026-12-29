@@ -33,6 +33,7 @@ type Store struct {
 	retention *retentionState
 	ckpt      *checkpointState
 	backup    *backupState
+	progress  *progressTracker
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -43,8 +44,11 @@ func Open(path string) (*Store, error) {
 		return nil, ErrOpen
 	}
 
-	w, err := connect(dsn, false)
+	tracker := newProgressTracker()
+	w, err := connectTracked(dsn, false, tracker)
 	if err != nil {
+		tracker.disarmAll()
+		tracker.purgeAll()
 		f.Close()
 		return nil, ErrOpen
 	}
@@ -57,6 +61,7 @@ func Open(path string) (*Store, error) {
 		retention: newRetentionState(),
 		ckpt:      newCheckpointState(),
 		backup:    newBackupState(),
+		progress:  tracker,
 	}
 	s.clock.Store(func() time.Time { return time.Now() })
 	s.authClock.Store(func() time.Time { return time.Now() })
@@ -80,7 +85,7 @@ func Open(path string) (*Store, error) {
 		return nil, ErrOpen
 	}
 
-	r, err := connect(dsn, true)
+	r, err := connectTracked(dsn, true, s.progress)
 	if err != nil {
 		s.Close()
 		return nil, ErrOpen
@@ -125,6 +130,7 @@ func (s *Store) ensureSearchSchema(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_logs_ws_ingest ON logs(workspace_id, ingest_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_logs_ws_received ON logs(workspace_id, received_at, ingest_id)`,
 		`CREATE INDEX IF NOT EXISTS ` + IndexLogsRetention + ` ON logs(received_at, ingest_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_receipts_expiry ON receipts(replay_until, received_at)`,
 		`CREATE TABLE IF NOT EXISTS saved_views (
 			workspace_id TEXT NOT NULL,
 			name TEXT NOT NULL,
@@ -172,6 +178,9 @@ func (s *Store) close() error {
 	if s.sched != nil {
 		s.sched.stop()
 	}
+	if s.progress != nil {
+		s.progress.disarmAll()
+	}
 	var firstErr error
 	if s.reader != nil {
 		if err := s.reader.Close(); err != nil && firstErr == nil {
@@ -182,6 +191,9 @@ func (s *Store) close() error {
 		if err := s.writer.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	if s.progress != nil {
+		s.progress.purgeAll()
 	}
 	if s.lock != nil {
 		if err := s.lock.Close(); err != nil && firstErr == nil {

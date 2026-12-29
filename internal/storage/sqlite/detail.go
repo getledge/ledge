@@ -56,7 +56,7 @@ func (s *Store) Detail(ctx context.Context, scope model.Scope, id string) (model
 		if errors.Is(err, ErrNotFound) {
 			return rec, ErrNotFound
 		}
-		if errors.Is(err, ErrQueryTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, ErrQueryTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			return rec, ErrQueryTimeout
 		}
 		return rec, ErrStorage

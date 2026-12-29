@@ -170,10 +170,15 @@ func (s *Store) RetainOnce(ctx context.Context) (RetentionResult, error) {
 		res.DeletedLogs = int(n)
 		return tx.Commit()
 	}); err != nil {
-		return RetentionResult{}, err
+		s.refreshRetentionLagBestEffort(ctx, &res)
+		res.Duration = time.Since(start)
+		return res, err
 	}
 	if res.DeletedLogs > 0 {
 		s.noteWriteCommit()
+		s.retention.mu.Lock()
+		s.retention.totalDeletedLogs += int64(res.DeletedLogs)
+		s.retention.mu.Unlock()
 	}
 
 	// 2. Separately delete <=1,000 expired receipts (replay_until <= now AND >=48h old).
@@ -208,32 +213,51 @@ func (s *Store) RetainOnce(ctx context.Context) (RetentionResult, error) {
 		res.DeletedReceipts = int(n)
 		return tx.Commit()
 	}); err != nil {
-		return RetentionResult{}, err
+		s.refreshRetentionLagBestEffort(ctx, &res)
+		res.Duration = time.Since(start)
+		return res, err
 	}
 	if res.DeletedReceipts > 0 {
 		s.noteWriteCommit()
+		s.retention.mu.Lock()
+		s.retention.totalDeletedReceipts += int64(res.DeletedReceipts)
+		s.retention.mu.Unlock()
 	}
 
-	// 3. Measure remaining retention lag using idx_logs_retention.
-	lagSec, alarm, hasMoreLogs, err := s.measureRetentionLag(ctx, cutoff, cfg.LagAlarmThreshold)
+	// 3. Measure remaining retention lag using idx_logs_retention and count retained receipts.
+	lagSec, alarm, hasMoreLogs, receiptsRetained, err := s.measureRetentionState(ctx, cutoff, cfg.LagAlarmThreshold)
 	if err != nil {
-		return RetentionResult{}, err
+		if ctx.Err() != nil {
+			s.refreshRetentionLagBestEffort(ctx, &res)
+		}
+		res.HasMoreReceipts = res.DeletedReceipts >= cfg.ChunkSize
+		res.Duration = time.Since(start)
+		return res, err
 	}
 	res.LagSeconds = lagSec
 	res.AlarmActive = alarm
 	res.HasMoreLogs = hasMoreLogs
 	res.HasMoreReceipts = res.DeletedReceipts >= cfg.ChunkSize
+	res.ReceiptsRetained = receiptsRetained
 	res.Duration = time.Since(start)
 
 	s.retention.mu.Lock()
 	s.retention.lagSeconds = lagSec
 	s.retention.alarmActive = alarm
 	s.retention.lastRunAt = now
-	s.retention.totalDeletedLogs += int64(res.DeletedLogs)
-	s.retention.totalDeletedReceipts += int64(res.DeletedReceipts)
 	s.retention.mu.Unlock()
 
 	return res, nil
+}
+
+func (s *Store) refreshRetentionLagBestEffort(ctx context.Context, res *RetentionResult) {
+	lagCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	lagSec, alarm, err := s.RefreshRetentionLag(lagCtx)
+	if err == nil && res != nil {
+		res.LagSeconds = lagSec
+		res.AlarmActive = alarm
+	}
 }
 
 // RefreshRetentionLag recalculates retention_lag_seconds and updates the alarm
@@ -288,6 +312,41 @@ func (s *Store) measureRetentionLag(ctx context.Context, cutoff int64, alarmThre
 	return lagSeconds, alarm, true, nil
 }
 
+func (s *Store) measureRetentionState(ctx context.Context, cutoff int64, alarmThreshold time.Duration) (lagSeconds int64, alarm bool, hasExpired bool, receiptsRetained int64, err error) {
+	var oldest int64
+	var found bool
+	err = s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
+		qErr := conn.QueryRowContext(ctx,
+			`SELECT received_at FROM logs INDEXED BY `+IndexLogsRetention+`
+			 WHERE received_at < ?
+			 ORDER BY received_at ASC, ingest_id ASC
+			 LIMIT 1`,
+			cutoff,
+		).Scan(&oldest)
+		if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
+			return qErr
+		}
+		if qErr == nil {
+			found = true
+		}
+		return conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM receipts`).Scan(&receiptsRetained)
+	})
+	if err != nil {
+		return 0, false, false, 0, err
+	}
+	if !found {
+		return 0, false, false, receiptsRetained, nil
+	}
+	lagMicros := cutoff - oldest
+	if lagMicros < 0 {
+		lagMicros = 0
+	}
+	lagDur := time.Duration(lagMicros) * time.Microsecond
+	lagSeconds = int64(lagDur / time.Second)
+	alarm = lagDur > alarmThreshold
+	return lagSeconds, alarm, true, receiptsRetained, nil
+}
+
 // RetentionAlarmActive reports whether retention cleanup lag currently exceeds
 // the configured threshold.
 func (s *Store) RetentionAlarmActive() bool {
@@ -338,6 +397,16 @@ func (s *Store) StopRetentionLoop() {
 
 func (s *Store) retentionLoop(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 	defer close(doneCh)
+	// Refresh lag immediately on startup so alarmActive and ErrStoragePressure
+	// throttling cannot be bypassed during the first retention interval.
+	select {
+	case <-stopCh:
+		return
+	default:
+		initCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _, _ = s.RefreshRetentionLag(initCtx)
+		cancel()
+	}
 	for {
 		cfg := s.retentionConfig()
 		timer := time.NewTimer(cfg.Interval)
@@ -352,6 +421,7 @@ func (s *Store) retentionLoop(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 }
 
 func (s *Store) runRetentionTick(stopCh <-chan struct{}, cfg RetentionConfig) {
+	var elapsedWork time.Duration
 	for i := 0; i < cfg.MaxChunksPerTick; i++ {
 		select {
 		case <-stopCh:
@@ -364,7 +434,11 @@ func (s *Store) runRetentionTick(stopCh <-chan struct{}, cfg RetentionConfig) {
 		if err != nil {
 			return
 		}
+		elapsedWork += res.Duration
 		if !res.HasMoreLogs && !res.HasMoreReceipts {
+			return
+		}
+		if cfg.ChunkBudget > 0 && elapsedWork >= cfg.ChunkBudget {
 			return
 		}
 		if cfg.YieldInterval > 0 {

@@ -400,36 +400,52 @@ func runServe(args []string) {
 }
 
 func readSecretFile(path string) (string, error) {
-	fi, err := os.Lstat(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return "", err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
 		return "", errors.New("secret file invalid")
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if fi.Mode().Perm()&0o177 != 0 {
 		return "", errors.New("secret file perms must be private")
 	}
 	if fi.Size() > 4096 {
 		return "", errors.New("secret file too large")
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(io.LimitReader(f, 4097))
 	if err != nil {
 		return "", err
+	}
+	if len(data) > 4096 {
+		return "", errors.New("secret file too large")
 	}
 	return strings.TrimSpace(string(data)), nil
 }
 
 func loadOrCreateToken(path string) (string, error) {
-	fi, err := os.Lstat(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			return "", err
+		}
+		if !fi.Mode().IsRegular() {
 			return "", errors.New("token file invalid")
 		}
-		if fi.Mode().Perm() != 0o600 {
+		if fi.Mode().Perm()&0o177 != 0 {
 			return "", errors.New("token file perms")
 		}
-		data, err := os.ReadFile(path)
+		if fi.Size() > 128 {
+			return "", errors.New("token length")
+		}
+		data, err := io.ReadAll(io.LimitReader(f, 129))
 		if err != nil {
 			return "", err
 		}
@@ -450,15 +466,19 @@ func loadOrCreateToken(path string) (string, error) {
 		return "", err
 	}
 	tok := hex.EncodeToString(buf)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	nf, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return "", err
 	}
-	if _, err := f.WriteString(tok); err != nil {
-		f.Close()
+	if err := nf.Chmod(0o600); err != nil {
+		nf.Close()
 		return "", err
 	}
-	if err := f.Close(); err != nil {
+	if _, err := nf.WriteString(tok); err != nil {
+		nf.Close()
+		return "", err
+	}
+	if err := nf.Close(); err != nil {
 		return "", err
 	}
 	return tok, nil

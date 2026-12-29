@@ -280,22 +280,32 @@ func TestSchedulerAdmission(t *testing.T) {
 		s, _ := newStore(t)
 		release := holdWriter(t, s)
 		defer release()
-		errCh := make(chan error, 64)
-		for i := 0; i < maxWriteJobs; i++ {
+		errCh := make(chan error, maxWriteJobs)
+		for i := 0; i < maxIngestJobs; i++ {
 			go func() {
 				errCh <- s.submit(context.Background(), "src_a", 1, classIngest, func(context.Context) error { return nil })
 			}()
 		}
-		waitQueued(t, s, maxWriteJobs)
+		waitQueued(t, s, maxIngestJobs)
 		start := time.Now()
 		err := s.submit(context.Background(), "src_a", 1, classIngest, func(context.Context) error { return nil })
 		elapsed := time.Since(start)
-		t.Logf("admission_reject_after=%s cap_jobs=%d", elapsed, maxWriteJobs)
+		t.Logf("admission_reject_after=%s cap_ingest=%d cap_jobs=%d", elapsed, maxIngestJobs, maxWriteJobs)
 		if !errors.Is(err, ErrBusy) {
-			t.Fatalf("65th job: %v", err)
+			t.Fatalf("61st ingest job: %v", err)
 		}
 		if elapsed < admitWait/2 || elapsed > 750*time.Millisecond {
 			t.Fatalf("admission wait %s", elapsed)
+		}
+		// Reserved maintenance slots remain open even when ingest is saturated.
+		for i := 0; i < maintReservedSlots; i++ {
+			go func() {
+				errCh <- s.SubmitMaintenance(context.Background(), 1, func(context.Context) error { return nil })
+			}()
+		}
+		waitQueued(t, s, maxWriteJobs)
+		if err := s.SubmitMaintenance(context.Background(), 1, func(context.Context) error { return nil }); !errors.Is(err, ErrBusy) {
+			t.Fatalf("65th job: %v", err)
 		}
 		release()
 		for i := 0; i < maxWriteJobs; i++ {

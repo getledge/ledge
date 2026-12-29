@@ -772,6 +772,10 @@ func RestoreFromBackup(ctx context.Context, cfg RestoreConfig) (RestoreReport, e
 				gotSentinels, schemaVer, man.Sentinels, man.SchemaVersion)
 		}
 
+		var oldMAC string
+		if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='cursor_mac'`).Scan(&oldMAC); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='cursor_epoch'`).Scan(&oldEpoch); err != nil {
 			return err
 		}
@@ -785,6 +789,11 @@ func RestoreFromBackup(ctx context.Context, cfg RestoreConfig) (RestoreReport, e
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE metadata SET value=? WHERE key='cursor_epoch'`, nextEpoch); err != nil {
 			return err
+		}
+		if oldMAC != "" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key, value) VALUES('prev_cursor_mac', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, oldMAC); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key, value) VALUES('cursor_mac', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, hex.EncodeToString(newMAC[:])); err != nil {
 			return err

@@ -953,11 +953,11 @@ func TestOnlineBackupConcurrentWritesAndRestoreIsolation(t *testing.T) {
 	if err != nil || mem.Role != RoleOperator || mem.WorkspaceID != "ws_demo_a" {
 		t.Fatalf("restored membership mismatch: %+v err=%v", mem, err)
 	}
-	// Pre-restore cursor MUST be rejected because both cursor_epoch and cursor_mac rotated!
+	// Pre-restore cursor MUST be rejected as ErrCursorExpired (410) because both cursor_epoch and cursor_mac rotated!
 	qWithOldCursor := qCursor
 	qWithOldCursor.Cursor = firstPage.Next
-	if _, err := restoredStore.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_a"}, qWithOldCursor); !errors.Is(err, ErrCursorInvalid) {
-		t.Fatalf("pre-restore cursor on restored DB: got %v want ErrCursorInvalid", err)
+	if _, err := restoredStore.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_a"}, qWithOldCursor); !errors.Is(err, ErrCursorExpired) {
+		t.Fatalf("pre-restore cursor on restored DB: got %v want ErrCursorExpired", err)
 	}
 	// Fresh FTS search works on restored DB.
 	qFresh := qCursor
@@ -1418,8 +1418,18 @@ func TestStreamingMultiChunkBackupCollisionAndCursorMACRotation(t *testing.T) {
 
 	qReplay := qEpoch2
 	qReplay.Cursor = pageEpoch2.Next
-	if _, err := restored.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_a"}, qReplay); !errors.Is(err, ErrCursorInvalid) {
-		t.Fatalf("old epoch-2 cursor MUST be rejected after cursor_mac rotation on restore, got %v want ErrCursorInvalid", err)
+	if _, err := restored.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_a"}, qReplay); !errors.Is(err, ErrCursorExpired) {
+		t.Fatalf("old epoch-2 cursor MUST be rejected after cursor_mac rotation on restore, got %v want ErrCursorExpired", err)
+	}
+	// Cross-workspace replay of a pre-restore cursor must still return ErrCursorScope,
+	// and a forged/unknown-key cursor must still return ErrCursorInvalid.
+	if _, err := restored.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_b"}, qReplay); !errors.Is(err, ErrCursorScope) {
+		t.Fatalf("cross-workspace pre-restore cursor: got %v want ErrCursorScope", err)
+	}
+	qForged := qEpoch2
+	qForged.Cursor = pageEpoch2.Next[:len(pageEpoch2.Next)-4] + "AAAA"
+	if _, err := restored.ReadPage(ctx, model.Scope{WorkspaceID: "ws_demo_a"}, qForged); !errors.Is(err, ErrCursorInvalid) {
+		t.Fatalf("forged cursor on restored DB: got %v want ErrCursorInvalid", err)
 	}
 }
 

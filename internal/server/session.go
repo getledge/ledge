@@ -14,12 +14,48 @@ import (
 	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
-const sessionCookie = "ledge_session"
-const sessionTTL = 15 * time.Minute
+const (
+	sessionCookie     = "ledge_session"
+	hostSessionCookie = "__Host-ledge_session"
+	sessionTTL        = 15 * time.Minute
+)
+
+func (s *Server) sessionCookieName() string {
+	if s.isHTTPS {
+		return hostSessionCookie
+	}
+	return sessionCookie
+}
+
+func (s *Server) oidcStateCookieName() string {
+	if s.isHTTPS {
+		return hostOIDCStateCookie
+	}
+	return oidcStateCookie
+}
+
+// uniqueCookie returns the single cookie matching name, or ErrUnauthorized if
+// absent or duplicated (preventing subdomain cookie tossing).
+func uniqueCookie(r *http.Request, name string) (*http.Cookie, error) {
+	var found *http.Cookie
+	for _, c := range r.Cookies() {
+		if c.Name != name {
+			continue
+		}
+		if found != nil {
+			return nil, sqlite.ErrUnauthorized
+		}
+		found = c
+	}
+	if found == nil {
+		return nil, sqlite.ErrUnauthorized
+	}
+	return found, nil
+}
 
 func (s *Server) readSession(r *http.Request) (sqlite.Session, error) {
-	c, err := r.Cookie(sessionCookie)
-	if err != nil || c == nil {
+	c, err := uniqueCookie(r, s.sessionCookieName())
+	if err != nil {
 		return sqlite.Session{}, sqlite.ErrUnauthorized
 	}
 	if len(c.Value) != 64 {
@@ -31,6 +67,12 @@ func (s *Server) readSession(r *http.Request) (sqlite.Session, error) {
 	sess, err := s.store.GetSession(r.Context(), sha256Hex(c.Value))
 	if err != nil {
 		return sqlite.Session{}, err
+	}
+	if sess.Issuer == "local" && !s.hasLocal {
+		return sqlite.Session{}, sqlite.ErrUnauthorized
+	}
+	if sess.Issuer != "local" && s.oidc == nil {
+		return sqlite.Session{}, sqlite.ErrUnauthorized
 	}
 	return sess, nil
 }
@@ -67,8 +109,17 @@ func (s *Server) writeSessionErr(w http.ResponseWriter, r *http.Request, err err
 }
 
 func (s *Server) isSessionAlive(ctx context.Context, sessionHash string) bool {
-	_, err := s.store.GetSession(ctx, sessionHash)
-	return err == nil
+	sess, err := s.store.GetSession(ctx, sessionHash)
+	if err != nil {
+		return false
+	}
+	if sess.Issuer == "local" && !s.hasLocal {
+		return false
+	}
+	if sess.Issuer != "local" && s.oidc == nil {
+		return false
+	}
+	return true
 }
 
 func (s *Server) createSession(ctx context.Context, workspaceID, role, issuer, subject string, revokePrev bool) (string, error) {
@@ -103,13 +154,25 @@ func (s *Server) createSession(ctx context.Context, workspaceID, role, issuer, s
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, raw string) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookie,
+		Name:     s.sessionCookieName(),
 		Value:    raw,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   s.isHTTPS,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   int(sessionTTL.Seconds()),
+	})
+}
+
+func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     s.sessionCookieName(),
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isHTTPS,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
 	})
 }
 

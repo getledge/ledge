@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -822,4 +823,889 @@ func TestTwoWorkspaceHTTPMatrixAndSourceLifecycle(t *testing.T) {
 	if diagDoc["ingest_rate_limited"].(float64) < 1 || diagDoc["auth_denied"].(float64) < 1 {
 		t.Fatalf("expected non-zero rate_limited and auth_denied counters: %v", diagDoc)
 	}
+}
+
+func TestOIDCAndAbuseCasesLoginFloodAndRateLimit(t *testing.T) {
+	store := openTempStore(t)
+	idp := newMockIDP(t)
+	now := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+	store.SetAuthClock(func() time.Time { return now })
+	idp.clock = store.AuthNow
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("unstarted")
+	}))
+	origin := "https://" + ts.Listener.Addr().String()
+	srv, err := NewWithConfig(store, Config{
+		Origin: origin,
+		TLS:    true,
+		OIDC: &OIDCConfig{
+			Issuer:      idp.srv.URL,
+			ClientID:    "demo-client",
+			RedirectURL: origin + "/auth/callback",
+			HTTPClient:  idp.srv.Client(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("new oidc server: %v", err)
+	}
+	ts.Config.Handler = srv
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+
+	ctx := context.Background()
+	if err := store.UpsertMembership(ctx, sqlite.Membership{
+		Issuer: idp.srv.URL, Subject: "sub_legit", WorkspaceID: "ws_demo_a", Role: sqlite.RoleOperator, Active: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 300 rapid /auth/login calls from distinct client IPs must all succeed (302),
+	// never exhaust SQLite state or return 503.
+	var lastState string
+	for i := 0; i < 300; i++ {
+		req := httptest.NewRequest(http.MethodGet, origin+"/auth/login", nil)
+		req.RemoteAddr = fmt.Sprintf("198.51.%d.%d:40000", i/250, (i%250)+1)
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusFound {
+			t.Fatalf("distinct-IP login #%d: got %d want 302 (must not exhaust DB or 503)", i, rr.Code)
+		}
+		if loc, err := url.Parse(rr.Header().Get("Location")); err == nil {
+			lastState = loc.Query().Get("state")
+		}
+	}
+	if len(lastState) != 64 {
+		t.Fatalf("expected 64-char state, got %q", lastState)
+	}
+	// Confirm nothing was written to SQLite oidc_states table.
+	if _, _, err := store.ConsumeOIDCState(ctx, sha256Hex(lastState)); err != sqlite.ErrUnauthorized {
+		t.Fatalf("expected zero SQLite oidc_states writes, got err=%v", err)
+	}
+
+	// 300 rapid /auth/login calls from a single client IP hit per-IP rate limit cleanly
+	// (20 allowed burst -> 302, remaining 280 -> 429 rate_limited + Retry-After, zero 503s).
+	allowedCount := 0
+	rateLimitedCount := 0
+	for i := 0; i < 300; i++ {
+		req := httptest.NewRequest(http.MethodGet, origin+"/auth/login", nil)
+		req.RemoteAddr = "203.0.113.55:51234"
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		switch rr.Code {
+		case http.StatusFound:
+			allowedCount++
+		case http.StatusTooManyRequests:
+			rateLimitedCount++
+			if rr.Header().Get("Retry-After") == "" {
+				t.Fatalf("429 missing Retry-After header on call #%d", i)
+			}
+			if !strings.Contains(rr.Body.String(), `"rate_limited"`) {
+				t.Fatalf("429 missing rate_limited code: %s", rr.Body.String())
+			}
+		default:
+			t.Fatalf("single-IP login #%d: unexpected status %d", i, rr.Code)
+		}
+	}
+	if allowedCount != defaultAuthRateBurst || rateLimitedCount != 300-defaultAuthRateBurst {
+		t.Fatalf("single-IP login burst=%d limited=%d want %d/%d", allowedCount, rateLimitedCount, defaultAuthRateBurst, 300-defaultAuthRateBurst)
+	}
+
+	// /auth/callback also enforces per-IP rate limit (429 rate_limited + Retry-After).
+	cbAllowed := 0
+	cbLimited := 0
+	for i := 0; i < 30; i++ {
+		req := httptest.NewRequest(http.MethodGet, origin+"/auth/callback?code=abc&state="+strings.Repeat("a", 64), nil)
+		req.RemoteAddr = "203.0.113.77:51234"
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		switch rr.Code {
+		case http.StatusUnauthorized:
+			cbAllowed++
+		case http.StatusTooManyRequests:
+			cbLimited++
+			if rr.Header().Get("Retry-After") == "" || !strings.Contains(rr.Body.String(), `"rate_limited"`) {
+				t.Fatalf("callback 429 missing Retry-After/rate_limited: hdr=%q body=%s", rr.Header().Get("Retry-After"), rr.Body.String())
+			}
+		default:
+			t.Fatalf("callback #%d: unexpected status %d", i, rr.Code)
+		}
+	}
+	if cbAllowed != defaultAuthRateBurst || cbLimited != 30-defaultAuthRateBurst {
+		t.Fatalf("callback rate limit: allowed=%d limited=%d want %d/%d", cbAllowed, cbLimited, defaultAuthRateBurst, 30-defaultAuthRateBurst)
+	}
+
+	// Legitimate full login from a fresh IP succeeds cleanly after the flood.
+	_, csrf, st := oidcSignIn(t, ts, origin, idp, "sub_legit", "RS256")
+	if st != http.StatusOK || csrf == "" {
+		t.Fatalf("legitimate login after flood failed: status=%d", st)
+	}
+}
+
+func TestOIDCAndAbuseCasesStateReplayAndTamperedCookie(t *testing.T) {
+	store := openTempStore(t)
+	idp := newMockIDP(t)
+	now := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+	store.SetAuthClock(func() time.Time { return now })
+	idp.clock = store.AuthNow
+
+	ts, origin := startOIDCServer(t, store, idp, 50, 100)
+	if err := store.UpsertMembership(context.Background(), sqlite.Membership{
+		Issuer: idp.srv.URL, Subject: "sub_op_a", WorkspaceID: "ws_demo_a", Role: sqlite.RoleOperator, Active: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	noRedirect := &http.Client{
+		Transport: ts.Client().Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	// Helper to run /auth/login and extract state, params, and raw cookie.
+	startLogin := func() (state, nonce, challenge, redirectURI string, ck *http.Cookie) {
+		resp, err := noRedirect.Get(origin + "/auth/login")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusFound {
+			t.Fatalf("login status %d", resp.StatusCode)
+		}
+		loc, err := url.Parse(resp.Header.Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := loc.Query()
+		for _, c := range resp.Cookies() {
+			if c.Name == hostOIDCStateCookie {
+				ck = c
+			}
+		}
+		if ck == nil {
+			t.Fatalf("missing %s cookie", hostOIDCStateCookie)
+		}
+		return q.Get("state"), q.Get("nonce"), q.Get("code_challenge"), q.Get("redirect_uri"), ck
+	}
+
+	// 1. Tampered cookie must be rejected with 401.
+	state1, nonce1, chal1, redir1, ck1 := startLogin()
+	tampered := []byte(ck1.Value)
+	if tampered[len(tampered)-1] == 'A' {
+		tampered[len(tampered)-1] = 'B'
+	} else {
+		tampered[len(tampered)-1] = 'A'
+	}
+	code1 := idp.issueCode("sub_op_a", nonce1, chal1, redir1, "RS256")
+	reqTamper, _ := http.NewRequest(http.MethodGet, origin+"/auth/callback?code="+url.QueryEscape(code1)+"&state="+url.QueryEscape(state1), nil)
+	reqTamper.Header.Set("Cookie", hostOIDCStateCookie+"="+string(tampered))
+	respTamper, err := noRedirect.Do(reqTamper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respTamper.Body.Close()
+	if respTamper.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("tampered cookie: got %d want 401", respTamper.StatusCode)
+	}
+
+	// 2. Valid sealed cookie succeeds once, then immediate replay of exact same state+cookie -> 401.
+	reqGood, _ := http.NewRequest(http.MethodGet, origin+"/auth/callback?code="+url.QueryEscape(code1)+"&state="+url.QueryEscape(state1), nil)
+	reqGood.Header.Set("Cookie", hostOIDCStateCookie+"="+ck1.Value)
+	respGood, err := noRedirect.Do(reqGood)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respGood.Body.Close()
+	if respGood.StatusCode != http.StatusSeeOther {
+		t.Fatalf("first valid callback: got %d want 303", respGood.StatusCode)
+	}
+
+	codeReplay := idp.issueCode("sub_op_a", nonce1, chal1, redir1, "RS256")
+	reqReplay, _ := http.NewRequest(http.MethodGet, origin+"/auth/callback?code="+url.QueryEscape(codeReplay)+"&state="+url.QueryEscape(state1), nil)
+	reqReplay.Header.Set("Cookie", hostOIDCStateCookie+"="+ck1.Value)
+	respReplay, err := noRedirect.Do(reqReplay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respReplay.Body.Close()
+	if respReplay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replayed callback state: got %d want 401", respReplay.StatusCode)
+	}
+
+	// 3. Expired sealed cookie rejected with 401.
+	stateExp, nonceExp, chalExp, redirExp, ckExp := startLogin()
+	store.SetAuthClock(func() time.Time { return now.Add(oidcStateTTL + time.Second) })
+	codeExp := idp.issueCode("sub_op_a", nonceExp, chalExp, redirExp, "RS256")
+	reqExp, _ := http.NewRequest(http.MethodGet, origin+"/auth/callback?code="+url.QueryEscape(codeExp)+"&state="+url.QueryEscape(stateExp), nil)
+	reqExp.Header.Set("Cookie", hostOIDCStateCookie+"="+ckExp.Value)
+	respExp, err := noRedirect.Do(reqExp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respExp.Body.Close()
+	if respExp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired sealed cookie: got %d want 401", respExp.StatusCode)
+	}
+
+	// 4. Prove ZERO SQLite writes/reads during /auth/login and tampered /auth/callback
+	// by closing the backing SQLite store before issuing both requests.
+	closedStore := openTempStore(t)
+	srvClosed, err := NewWithConfig(closedStore, Config{
+		Origin: "https://logs.example.invalid",
+		TLS:    true,
+		OIDC: &OIDCConfig{
+			Issuer:                "https://idp.example.invalid",
+			ClientID:              "demo-client",
+			RedirectURL:           "https://logs.example.invalid/auth/callback",
+			AuthorizationEndpoint: "https://idp.example.invalid/authorize",
+			TokenEndpoint:         "https://idp.example.invalid/token",
+			JWKSURL:               "https://idp.example.invalid/jwks",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closedStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rrLogin := httptest.NewRecorder()
+	reqLogin := httptest.NewRequest(http.MethodGet, "https://logs.example.invalid/auth/login", nil)
+	reqLogin.RemoteAddr = "198.51.100.1:1234"
+	srvClosed.ServeHTTP(rrLogin, reqLogin)
+	if rrLogin.Code != http.StatusFound {
+		t.Fatalf("login with closed SQLite store: got %d want 302 (must not touch DB)", rrLogin.Code)
+	}
+	locClosed, _ := url.Parse(rrLogin.Header().Get("Location"))
+	stClosed := locClosed.Query().Get("state")
+
+	rrBad := httptest.NewRecorder()
+	reqBad := httptest.NewRequest(http.MethodGet, "https://logs.example.invalid/auth/callback?code=abc&state="+stClosed, nil)
+	reqBad.RemoteAddr = "198.51.100.1:1234"
+	reqBad.Header.Set("Cookie", hostOIDCStateCookie+"=tampered-ciphertext-value")
+	srvClosed.ServeHTTP(rrBad, reqBad)
+	if rrBad.Code != http.StatusUnauthorized {
+		t.Fatalf("tampered callback with closed SQLite store: got %d want 401 (must not touch DB)", rrBad.Code)
+	}
+}
+
+func TestOIDCAndAbuseCasesHostCookiesAndDuplicateRejection(t *testing.T) {
+	store := openTempStore(t)
+	idp := newMockIDP(t)
+	ts, origin := startOIDCServer(t, store, idp, 50, 100)
+
+	if err := store.UpsertMembership(context.Background(), sqlite.Membership{
+		Issuer: idp.srv.URL, Subject: "sub_op_a", WorkspaceID: "ws_demo_a", Role: sqlite.RoleOperator, Active: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	noRedirect := &http.Client{
+		Transport: ts.Client().Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	// Verify __Host-ledge_oidc_state attributes on HTTPS /auth/login.
+	loginResp, err := noRedirect.Get(origin + "/auth/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusFound {
+		t.Fatalf("login status %d", loginResp.StatusCode)
+	}
+	var stateCk *http.Cookie
+	for _, c := range loginResp.Cookies() {
+		if c.Name == oidcStateCookie {
+			t.Fatalf("unexpected unprefixed cookie %q on HTTPS", c.Name)
+		}
+		if c.Name == hostOIDCStateCookie {
+			stateCk = c
+		}
+	}
+	if stateCk == nil {
+		t.Fatalf("missing %s cookie on HTTPS", hostOIDCStateCookie)
+	}
+	if stateCk.Path != "/" || !stateCk.Secure || !stateCk.HttpOnly || stateCk.Domain != "" || stateCk.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("invalid __Host- oidc state cookie attributes: %+v", stateCk)
+	}
+
+	loc, _ := url.Parse(loginResp.Header.Get("Location"))
+	q := loc.Query()
+	codeDup := idp.issueCode("sub_op_a", q.Get("nonce"), q.Get("code_challenge"), q.Get("redirect_uri"), "RS256")
+
+	// Duplicate __Host-ledge_oidc_state cookies in Cookie header must be rejected (401).
+	for _, hdr := range []string{
+		hostOIDCStateCookie + "=" + stateCk.Value + "; " + hostOIDCStateCookie + "=tossed",
+		hostOIDCStateCookie + "=tossed; " + hostOIDCStateCookie + "=" + stateCk.Value,
+	} {
+		reqDup, _ := http.NewRequest(http.MethodGet, origin+"/auth/callback?code="+url.QueryEscape(codeDup)+"&state="+url.QueryEscape(q.Get("state")), nil)
+		reqDup.Header.Set("Cookie", hdr)
+		respDup, err := noRedirect.Do(reqDup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		respDup.Body.Close()
+		if respDup.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("duplicate oidc state cookie (%s): got %d want 401", hdr, respDup.StatusCode)
+		}
+	}
+
+	// Single valid state cookie completes login and issues __Host-ledge_session with strict __Host- attributes.
+	reqCB, _ := http.NewRequest(http.MethodGet, origin+"/auth/callback?code="+url.QueryEscape(codeDup)+"&state="+url.QueryEscape(q.Get("state")), nil)
+	reqCB.Header.Set("Cookie", hostOIDCStateCookie+"="+stateCk.Value)
+	cbResp, err := noRedirect.Do(reqCB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbResp.Body.Close()
+	if cbResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("valid callback status %d", cbResp.StatusCode)
+	}
+	var sessCk, clearStateCk *http.Cookie
+	for _, c := range cbResp.Cookies() {
+		switch c.Name {
+		case sessionCookie:
+			t.Fatalf("unexpected unprefixed session cookie %q on HTTPS", c.Name)
+		case hostSessionCookie:
+			sessCk = c
+		case hostOIDCStateCookie:
+			clearStateCk = c
+		}
+	}
+	if sessCk == nil {
+		t.Fatalf("missing %s cookie on HTTPS", hostSessionCookie)
+	}
+	if sessCk.Path != "/" || !sessCk.Secure || !sessCk.HttpOnly || sessCk.Domain != "" || sessCk.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("invalid __Host- session cookie attributes: %+v", sessCk)
+	}
+	if clearStateCk == nil || clearStateCk.Path != "/" || !clearStateCk.Secure || !clearStateCk.HttpOnly || clearStateCk.Domain != "" || clearStateCk.MaxAge >= 0 {
+		t.Fatalf("invalid clear oidc state cookie: %+v", clearStateCk)
+	}
+
+	// Single valid __Host-ledge_session works; unprefixed or duplicated cookies fail closed (401).
+	checkInvestigate := func(cookieHdr string, want int) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, origin+"/investigate", nil)
+		req.Header.Set("Cookie", cookieHdr)
+		resp, err := noRedirect.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("GET /investigate with Cookie %q: got %d want %d", cookieHdr, resp.StatusCode, want)
+		}
+	}
+	otherSess := strings.Repeat("b", 64)
+	checkInvestigate(hostSessionCookie+"="+sessCk.Value, http.StatusOK)
+	checkInvestigate(sessionCookie+"="+sessCk.Value, http.StatusUnauthorized)
+	checkInvestigate(hostSessionCookie+"="+sessCk.Value+"; "+hostSessionCookie+"="+otherSess, http.StatusUnauthorized)
+	checkInvestigate(hostSessionCookie+"="+otherSess+"; "+hostSessionCookie+"="+sessCk.Value, http.StatusUnauthorized)
+
+	// Logout clears __Host-ledge_session with __Host- compliant attributes.
+	reqPage, _ := http.NewRequest(http.MethodGet, origin+"/investigate", nil)
+	reqPage.Header.Set("Cookie", hostSessionCookie+"="+sessCk.Value)
+	pageResp, err := noRedirect.Do(reqPage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageBody, _ := io.ReadAll(pageResp.Body)
+	pageResp.Body.Close()
+	csrfMatch := regexp.MustCompile(`name="csrf" value="([0-9a-f]{64})"`).FindSubmatch(pageBody)
+	if csrfMatch == nil {
+		t.Fatal("csrf missing on investigate page")
+	}
+	reqLogout, _ := http.NewRequest(http.MethodPost, origin+"/logout", strings.NewReader(url.Values{"csrf": {string(csrfMatch[1])}}.Encode()))
+	reqLogout.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqLogout.Header.Set("Origin", origin)
+	reqLogout.Header.Set("Cookie", hostSessionCookie+"="+sessCk.Value)
+	logoutResp, err := noRedirect.Do(reqLogout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logoutResp.Body.Close()
+	if logoutResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("logout status %d", logoutResp.StatusCode)
+	}
+	var clearSessCk *http.Cookie
+	for _, c := range logoutResp.Cookies() {
+		if c.Name == hostSessionCookie {
+			clearSessCk = c
+		}
+	}
+	if clearSessCk == nil || clearSessCk.Path != "/" || !clearSessCk.Secure || !clearSessCk.HttpOnly || clearSessCk.Domain != "" || clearSessCk.MaxAge >= 0 {
+		t.Fatalf("logout did not clear %s properly: %+v", hostSessionCookie, clearSessCk)
+	}
+
+	// Local loopback HTTP uses unprefixed ledge_session and also rejects duplicate cookies.
+	_, localTS, readTok, _, _ := newTestApp(t)
+	localNoRedir := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	localLoginResp, err := loginPost(localNoRedir, localTS.URL+"/login", "application/x-www-form-urlencoded", strings.NewReader("token="+readTok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	localLoginResp.Body.Close()
+	var localCk *http.Cookie
+	for _, c := range localLoginResp.Cookies() {
+		if c.Name == sessionCookie {
+			localCk = c
+		}
+	}
+	if localCk == nil || localCk.Secure || localCk.Path != "/" {
+		t.Fatalf("expected unprefixed non-secure loopback cookie, got %+v", localCk)
+	}
+	reqLocalDup, _ := http.NewRequest(http.MethodGet, localTS.URL+"/investigate", nil)
+	reqLocalDup.Header.Set("Cookie", sessionCookie+"="+localCk.Value+"; "+sessionCookie+"="+otherSess)
+	respLocalDup, err := localNoRedir.Do(reqLocalDup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respLocalDup.Body.Close()
+	if respLocalDup.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("local duplicate session cookie: got %d want 401", respLocalDup.StatusCode)
+	}
+}
+
+func TestOIDCAndAbuseCasesLocalSessionRejectedInRemoteMode(t *testing.T) {
+	store := openTempStore(t)
+	readTok := randHex(t, 32)
+	writeTok := randHex(t, 32)
+
+	// Mint a legitimate "local" session in the shared SQLite DB.
+	localSrv, err := New(store, readTok, writeTok, "http://127.0.0.1:18080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rrLogin := httptest.NewRecorder()
+	reqLogin := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18080/login", strings.NewReader("token="+readTok))
+	reqLogin.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqLogin.Header.Set("Origin", "http://127.0.0.1:18080")
+	localSrv.ServeHTTP(rrLogin, reqLogin)
+	if rrLogin.Code != http.StatusSeeOther {
+		t.Fatalf("local login status %d", rrLogin.Code)
+	}
+	var localSessVal string
+	for _, c := range rrLogin.Result().Cookies() {
+		if c.Name == sessionCookie {
+			localSessVal = c.Value
+		}
+	}
+	if len(localSessVal) != 64 {
+		t.Fatalf("missing local session cookie")
+	}
+
+	// Start remote TLS + OIDC server (hasLocal == false) against the SAME DB.
+	remoteSrv, err := NewWithConfig(store, Config{
+		Origin: "https://logs.example.invalid",
+		TLS:    true,
+		OIDC: &OIDCConfig{
+			Issuer:                "https://idp.example.invalid",
+			ClientID:              "demo-client",
+			RedirectURL:           "https://logs.example.invalid/auth/callback",
+			AuthorizationEndpoint: "https://idp.example.invalid/authorize",
+			TokenEndpoint:         "https://idp.example.invalid/token",
+			JWKSURL:               "https://idp.example.invalid/jwks",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Leftover local session MUST be rejected (401) in remote mode.
+	rrRemote := httptest.NewRecorder()
+	reqRemote := httptest.NewRequest(http.MethodGet, "https://logs.example.invalid/investigate", nil)
+	reqRemote.Header.Set("Cookie", hostSessionCookie+"="+localSessVal)
+	remoteSrv.ServeHTTP(rrRemote, reqRemote)
+	if rrRemote.Code != http.StatusUnauthorized {
+		t.Fatalf("leftover local session in remote mode: got %d want 401", rrRemote.Code)
+	}
+	if remoteSrv.isSessionAlive(context.Background(), sha256Hex(localSessVal)) {
+		t.Fatal("isSessionAlive returned true for local session in remote mode")
+	}
+
+	// Reverse check: an OIDC session in DB MUST be rejected (401) when server runs in local-only mode (s.oidc == nil).
+	ctx := context.Background()
+	if err := store.UpsertMembership(ctx, sqlite.Membership{
+		Issuer: "https://idp.example.invalid", Subject: "sub_oidc_only", WorkspaceID: "ws_demo_a", Role: sqlite.RoleOperator, Active: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oidcSessVal, err := remoteSrv.createSession(ctx, "ws_demo_a", sqlite.RoleOperator, "https://idp.example.invalid", "sub_oidc_only", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rrLocal := httptest.NewRecorder()
+	reqLocal := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18080/investigate", nil)
+	reqLocal.Header.Set("Cookie", sessionCookie+"="+oidcSessVal)
+	localSrv.ServeHTTP(rrLocal, reqLocal)
+	if rrLocal.Code != http.StatusUnauthorized {
+		t.Fatalf("leftover OIDC session in local-only mode: got %d want 401", rrLocal.Code)
+	}
+	if localSrv.isSessionAlive(ctx, sha256Hex(oidcSessVal)) {
+		t.Fatal("isSessionAlive returned true for OIDC session in local-only mode")
+	}
+}
+
+func TestOIDCAndAbuseCasesDiscoveryAndJWKSHardening(t *testing.T) {
+	t.Run("validateHTTPSURL_rejects_query_and_fragment", func(t *testing.T) {
+		for _, bad := range []string{
+			"https://idp.example.invalid/jwks?a=1",
+			"https://idp.example.invalid/jwks#frag",
+			"http://idp.example.invalid/jwks",
+			"https://user:pass@idp.example.invalid/jwks",
+		} {
+			if err := validateHTTPSURL(bad); err == nil {
+				t.Fatalf("validateHTTPSURL(%q) unexpectedly succeeded", bad)
+			}
+		}
+		if err := validateHTTPSURL("https://idp.example.invalid/jwks"); err != nil {
+			t.Fatalf("validateHTTPSURL valid url failed: %v", err)
+		}
+		// Partial explicit endpoint with query must be rejected at config time.
+		if _, err := newOIDCClient(OIDCConfig{
+			Issuer:        "https://idp.example.invalid",
+			ClientID:      "demo-client",
+			TokenEndpoint: "https://idp.example.invalid/token?x=1",
+		}, "https://logs.example.invalid"); err == nil {
+			t.Fatal("expected rejection for explicit token endpoint with query")
+		}
+	})
+
+	t.Run("discovery_preserves_explicit_endpoints", func(t *testing.T) {
+		var discSrv *httptest.Server
+		discSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 discSrv.URL,
+				"authorization_endpoint": discSrv.URL + "/disc-auth",
+				"token_endpoint":         discSrv.URL + "/disc-token",
+				"jwks_uri":               discSrv.URL + "/disc-jwks",
+			})
+		}))
+		t.Cleanup(discSrv.Close)
+
+		oc, err := newOIDCClient(OIDCConfig{
+			Issuer:        discSrv.URL,
+			ClientID:      "demo-client",
+			TokenEndpoint: discSrv.URL + "/explicit-token",
+			JWKSURL:       discSrv.URL + "/explicit-jwks",
+			HTTPClient:    discSrv.Client(),
+		}, "https://logs.example.invalid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		authURL, tokenURL, jwksURL, err := oc.ensureEndpoints(context.Background())
+		if err != nil {
+			t.Fatalf("ensureEndpoints: %v", err)
+		}
+		if authURL != discSrv.URL+"/disc-auth" {
+			t.Fatalf("authURL=%q want discovery auth", authURL)
+		}
+		if tokenURL != discSrv.URL+"/explicit-token" {
+			t.Fatalf("tokenURL=%q was overwritten by discovery", tokenURL)
+		}
+		if jwksURL != discSrv.URL+"/explicit-jwks" {
+			t.Fatalf("jwksURL=%q was overwritten by discovery", jwksURL)
+		}
+	})
+
+	t.Run("jwks_alg_mismatch_rejected", func(t *testing.T) {
+		rk, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var jwksSrv *httptest.Server
+		jwksSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			eBytes := big.NewInt(int64(rk.PublicKey.E)).Bytes()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []map[string]any{
+					{
+						"kty": "RSA",
+						"kid": "rsa-ps256",
+						"use": "sig",
+						"alg": "PS256",
+						"n":   base64.RawURLEncoding.EncodeToString(rk.PublicKey.N.Bytes()),
+						"e":   base64.RawURLEncoding.EncodeToString(eBytes),
+					},
+					{
+						"kty": "RSA",
+						"kid": "rsa-any",
+						"use": "sig",
+						"n":   base64.RawURLEncoding.EncodeToString(rk.PublicKey.N.Bytes()),
+						"e":   base64.RawURLEncoding.EncodeToString(eBytes),
+					},
+				},
+			})
+		}))
+		t.Cleanup(jwksSrv.Close)
+
+		oc, err := newOIDCClient(OIDCConfig{
+			Issuer:                jwksSrv.URL,
+			ClientID:              "demo-client",
+			AuthorizationEndpoint: jwksSrv.URL + "/auth",
+			TokenEndpoint:         jwksSrv.URL + "/token",
+			JWKSURL:               jwksSrv.URL + "/jwks",
+			HTTPClient:            jwksSrv.Client(),
+		}, "https://logs.example.invalid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		signWithKid := func(kid string) string {
+			hdrJSON, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": kid})
+			payJSON, _ := json.Marshal(map[string]any{
+				"iss":   jwksSrv.URL,
+				"sub":   "sub_test",
+				"aud":   "demo-client",
+				"exp":   now.Add(5 * time.Minute).Unix(),
+				"iat":   now.Unix(),
+				"nonce": "n1",
+			})
+			input := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(payJSON)
+			digest := sha256.Sum256([]byte(input))
+			sig, _ := rsa.SignPKCS1v15(rand.Reader, rk, crypto.SHA256, digest[:])
+			return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+		}
+
+		// JWK declares alg=PS256 while JWT header uses alg=RS256 -> MUST reject.
+		if _, err := oc.verifyIDToken(context.Background(), signWithKid("rsa-ps256"), "n1", now); err == nil {
+			t.Fatal("expected rejection when JWK alg (PS256) mismatches JWT alg (RS256)")
+		}
+		// JWK with empty alg still allows RS256.
+		if sub, err := oc.verifyIDToken(context.Background(), signWithKid("rsa-any"), "n1", now); err != nil || sub != "sub_test" {
+			t.Fatalf("expected JWK with empty alg to succeed, got sub=%q err=%v", sub, err)
+		}
+	})
+
+	t.Run("jwks_weak_leading_zero_rsa_and_bad_exponent_rejected", func(t *testing.T) {
+		weakKey, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		goodKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Pad 1024-bit modulus with 128 leading zero bytes -> 256 bytes total, but only 1024 significant bits.
+		paddedWeakN := append(make([]byte, 128), weakKey.PublicKey.N.Bytes()...)
+		if len(paddedWeakN) < 256 {
+			t.Fatalf("expected >=256 bytes, got %d", len(paddedWeakN))
+		}
+		// Oversized 8193-bit modulus (1025 bytes with MSB set).
+		hugeN := make([]byte, 1025)
+		hugeN[0] = 0x01
+		hugeN[len(hugeN)-1] = 0x01
+
+		cases := []struct {
+			name string
+			jwk  map[string]any
+		}{
+			{
+				name: "leading_zero_1024bit",
+				jwk: map[string]any{
+					"kty": "RSA", "kid": "weak1", "use": "sig", "alg": "RS256",
+					"n": base64.RawURLEncoding.EncodeToString(paddedWeakN),
+					"e": base64.RawURLEncoding.EncodeToString(big.NewInt(65537).Bytes()),
+				},
+			},
+			{
+				name: "oversized_8193bit",
+				jwk: map[string]any{
+					"kty": "RSA", "kid": "huge1", "use": "sig", "alg": "RS256",
+					"n": base64.RawURLEncoding.EncodeToString(hugeN),
+					"e": base64.RawURLEncoding.EncodeToString(big.NewInt(65537).Bytes()),
+				},
+			},
+			{
+				name: "even_exponent",
+				jwk: map[string]any{
+					"kty": "RSA", "kid": "evene", "use": "sig", "alg": "RS256",
+					"n": base64.RawURLEncoding.EncodeToString(goodKey.PublicKey.N.Bytes()),
+					"e": base64.RawURLEncoding.EncodeToString(big.NewInt(4).Bytes()),
+				},
+			},
+			{
+				name: "huge_exponent",
+				jwk: map[string]any{
+					"kty": "RSA", "kid": "hugee", "use": "sig", "alg": "RS256",
+					"n": base64.RawURLEncoding.EncodeToString(goodKey.PublicKey.N.Bytes()),
+					"e": base64.RawURLEncoding.EncodeToString(big.NewInt(1<<31 + 1).Bytes()),
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				jwksSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{tc.jwk}})
+				}))
+				t.Cleanup(jwksSrv.Close)
+				oc, err := newOIDCClient(OIDCConfig{
+					Issuer:                jwksSrv.URL,
+					ClientID:              "demo-client",
+					AuthorizationEndpoint: jwksSrv.URL + "/auth",
+					TokenEndpoint:         jwksSrv.URL + "/token",
+					JWKSURL:               jwksSrv.URL + "/jwks",
+					HTTPClient:            jwksSrv.Client(),
+				}, "https://logs.example.invalid")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := oc.refreshJWKS(context.Background()); err == nil {
+					t.Fatalf("%s: expected refreshJWKS to reject invalid RSA key", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("jwks_duplicate_kid_rejected", func(t *testing.T) {
+		rk1, _ := rsa.GenerateKey(rand.Reader, 2048)
+		rk2, _ := rsa.GenerateKey(rand.Reader, 2048)
+		eBytes := big.NewInt(65537).Bytes()
+		jwksSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []map[string]any{
+					{
+						"kty": "RSA", "kid": "dup1", "use": "sig", "alg": "RS256",
+						"n": base64.RawURLEncoding.EncodeToString(rk1.PublicKey.N.Bytes()),
+						"e": base64.RawURLEncoding.EncodeToString(eBytes),
+					},
+					{
+						"kty": "RSA", "kid": "dup1", "use": "sig", "alg": "RS256",
+						"n": base64.RawURLEncoding.EncodeToString(rk2.PublicKey.N.Bytes()),
+						"e": base64.RawURLEncoding.EncodeToString(eBytes),
+					},
+				},
+			})
+		}))
+		t.Cleanup(jwksSrv.Close)
+
+		oc, err := newOIDCClient(OIDCConfig{
+			Issuer:                jwksSrv.URL,
+			ClientID:              "demo-client",
+			AuthorizationEndpoint: jwksSrv.URL + "/auth",
+			TokenEndpoint:         jwksSrv.URL + "/token",
+			JWKSURL:               jwksSrv.URL + "/jwks",
+			HTTPClient:            jwksSrv.Client(),
+		}, "https://logs.example.invalid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := oc.refreshJWKS(context.Background()); err == nil {
+			t.Fatal("expected refreshJWKS to reject duplicate non-empty kid")
+		}
+	})
+
+	t.Run("jwks_failure_backoff_and_singleflight", func(t *testing.T) {
+		rk, _ := rsa.GenerateKey(rand.Reader, 2048)
+		eBytes := big.NewInt(int64(rk.PublicKey.E)).Bytes()
+
+		var hits atomic.Int32
+		var failMode atomic.Bool
+		failMode.Store(true)
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+
+		jwksSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := hits.Add(1)
+			if n == 1 {
+				started <- struct{}{}
+				<-release
+			}
+			if failMode.Load() {
+				http.Error(w, "upstream down", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []map[string]any{
+					{
+						"kty": "RSA", "kid": "rsa1", "use": "sig", "alg": "RS256",
+						"n": base64.RawURLEncoding.EncodeToString(rk.PublicKey.N.Bytes()),
+						"e": base64.RawURLEncoding.EncodeToString(eBytes),
+					},
+				},
+			})
+		}))
+		t.Cleanup(jwksSrv.Close)
+
+		var clkMu sync.Mutex
+		cur := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+		oc, err := newOIDCClient(OIDCConfig{
+			Issuer:                jwksSrv.URL,
+			ClientID:              "demo-client",
+			AuthorizationEndpoint: jwksSrv.URL + "/auth",
+			TokenEndpoint:         jwksSrv.URL + "/token",
+			JWKSURL:               jwksSrv.URL + "/jwks",
+			HTTPClient:            jwksSrv.Client(),
+		}, "https://logs.example.invalid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		oc.now = func() time.Time {
+			clkMu.Lock()
+			defer clkMu.Unlock()
+			return cur
+		}
+
+		// Launch 10 concurrent callers against a failing JWKS endpoint; single-flight must issue only 1 HTTP call.
+		var wg sync.WaitGroup
+		wg.Add(10)
+		for i := 0; i < 10; i++ {
+			go func() {
+				defer wg.Done()
+				if _, err := oc.keyFor(context.Background(), "unknown"); err == nil {
+					t.Errorf("expected error from failing JWKS")
+				}
+			}()
+		}
+		<-started
+		// Give sibling goroutines a brief moment to join the in-flight call.
+		time.Sleep(25 * time.Millisecond)
+		close(release)
+		wg.Wait()
+
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("single-flight concurrent JWKS calls: got %d HTTP hits want 1", got)
+		}
+
+		// Subsequent calls within oidcJWKSMinGap (5s) after a failure must NOT hit /jwks again.
+		for _, delta := range []time.Duration{time.Second, 4 * time.Second} {
+			clkMu.Lock()
+			cur = cur.Add(delta)
+			clkMu.Unlock()
+			if _, err := oc.keyFor(context.Background(), "unknown"); err == nil {
+				t.Fatal("expected error during failure backoff")
+			}
+		}
+		// Wait: 1s + 4s = 5s! Let's keep total delta < 5s before checking backoff.
+		if got := hits.Load(); got != 2 {
+			t.Fatalf("expected second hit only once >=5s elapsed, got %d", got)
+		}
+
+		// Verify strict <5s backoff after the second failure.
+		clkMu.Lock()
+		cur = cur.Add(3 * time.Second)
+		clkMu.Unlock()
+		if _, err := oc.keyFor(context.Background(), "unknown"); err == nil {
+			t.Fatal("expected error during 3s failure backoff")
+		}
+		if got := hits.Load(); got != 2 {
+			t.Fatalf("failure backoff violated at +3s: got %d HTTP hits want 2", got)
+		}
+
+		// Once JWKS recovers and >=5s passes, refresh succeeds.
+		failMode.Store(false)
+		clkMu.Lock()
+		cur = cur.Add(3 * time.Second) // total 6s since last attempt
+		clkMu.Unlock()
+		if _, err := oc.keyFor(context.Background(), "rsa1"); err != nil {
+			t.Fatalf("expected recovery after backoff: %v", err)
+		}
+		if got := hits.Load(); got != 3 {
+			t.Fatalf("expected 3 total HTTP hits after recovery, got %d", got)
+		}
+	})
 }

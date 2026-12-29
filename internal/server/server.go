@@ -49,18 +49,19 @@ type diagCounters struct {
 }
 
 type Server struct {
-	store     *sqlite.Store
-	hasLocal  bool
-	readHash  [32]byte
-	writeHash [32]byte
-	origin    string
-	host      string
-	isHTTPS   bool
-	oidc      *oidcClient
-	limiter   *rateLimiter
-	diag      diagCounters
-	mu        sync.Mutex
-	live      liveHub
+	store       *sqlite.Store
+	hasLocal    bool
+	readHash    [32]byte
+	writeHash   [32]byte
+	origin      string
+	host        string
+	isHTTPS     bool
+	oidc        *oidcClient
+	limiter     *rateLimiter
+	authLimiter *rateLimiter
+	diag        diagCounters
+	mu          sync.Mutex
+	live        liveHub
 }
 
 // New constructs a loopback synthetic-mode Server, preserving Slice 02–07 usage.
@@ -129,12 +130,14 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 		burst = defaultRateBurst
 	}
 	srv.limiter = newRateLimiter(rate, burst)
+	srv.authLimiter = newRateLimiter(defaultAuthRatePerSec, defaultAuthRateBurst)
 
 	if cfg.OIDC != nil {
 		oc, err := newOIDCClient(*cfg.OIDC, srv.origin)
 		if err != nil {
 			return nil, err
 		}
+		oc.now = store.AuthNow
 		srv.oidc = oc
 	}
 

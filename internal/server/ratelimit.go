@@ -2,14 +2,17 @@ package server
 
 import (
 	"math"
+	"net"
 	"sync"
 	"time"
 )
 
 const (
-	defaultRatePerSec = 50.0
-	defaultRateBurst  = 100
-	maxRateBuckets    = 1024
+	defaultRatePerSec     = 50.0
+	defaultRateBurst      = 100
+	defaultAuthRatePerSec = 10.0
+	defaultAuthRateBurst  = 20
+	maxRateBuckets        = 1024
 )
 
 type tokenBucket struct {
@@ -17,14 +20,24 @@ type tokenBucket struct {
 	last   time.Time
 }
 
-// rateLimiter enforces bounded per-source token buckets. Only authenticated
-// (workspace, source) keys enter the table so unauthenticated traffic cannot
-// grow memory.
+// rateLimiter enforces bounded token buckets (evicting the oldest bucket once
+// maxRateBuckets is reached) for both authenticated ingest sources and per-IP
+// auth endpoints.
 type rateLimiter struct {
 	mu      sync.Mutex
 	rate    float64
 	burst   float64
 	buckets map[string]*tokenBucket
+}
+
+func clientIPKey(remoteAddr string) string {
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil && host != "" {
+		return host
+	}
+	if remoteAddr != "" {
+		return remoteAddr
+	}
+	return "unknown"
 }
 
 func newRateLimiter(ratePerSec float64, burst int) *rateLimiter {

@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -17,6 +19,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,12 +28,32 @@ import (
 )
 
 const (
-	oidcStateCookie  = "ledge_oidc_state"
-	oidcStateTTL     = 5 * time.Minute
-	oidcMaxRespBytes = 256 * 1024
-	oidcMaxSkew      = 5 * time.Minute
-	oidcJWKSMinGap   = 5 * time.Second
+	oidcStateCookie     = "ledge_oidc_state"
+	hostOIDCStateCookie = "__Host-ledge_oidc_state"
+	oidcStateTTL        = 5 * time.Minute
+	oidcMaxRespBytes    = 256 * 1024
+	oidcMaxSkew         = 5 * time.Minute
+	oidcJWKSMinGap      = 5 * time.Second
+	maxUsedOIDCStates   = 4096
+	maxSealedCookieLen  = 1024
 )
+
+type jwkEntry struct {
+	pub crypto.PublicKey
+	alg string
+}
+
+type jwksRefreshCall struct {
+	done chan struct{}
+	err  error
+}
+
+type sealedOIDCState struct {
+	State    string `json:"s"`
+	Nonce    string `json:"n"`
+	Verifier string `json:"v"`
+	Exp      int64  `json:"e"`
+}
 
 type oidcClient struct {
 	issuer       string
@@ -43,15 +66,20 @@ type oidcClient struct {
 	jwksURL      string
 	discoveryURL string
 	httpClient   *http.Client
+	stateAEAD    cipher.AEAD
+	now          func() time.Time
 
-	mu        sync.Mutex
-	keys      map[string]crypto.PublicKey
-	jwksFetch time.Time
+	usedMu     sync.Mutex
+	usedStates map[string]int64
+
+	mu           sync.Mutex
+	keys         map[string]jwkEntry
+	jwksAttempt  time.Time
+	jwksInFlight *jwksRefreshCall
 }
 
 func newOIDCClient(cfg OIDCConfig, origin string) (*oidcClient, error) {
-	iss, err := url.Parse(cfg.Issuer)
-	if err != nil || iss.Scheme != "https" || iss.Host == "" || iss.User != nil || iss.RawQuery != "" || iss.Fragment != "" {
+	if err := validateHTTPSURL(cfg.Issuer); err != nil {
 		return nil, errors.New("oidc issuer must be https URL")
 	}
 	if cfg.ClientID == "" {
@@ -87,6 +115,19 @@ func newOIDCClient(cfg OIDCConfig, origin string) (*oidcClient, error) {
 		hc = &cp
 	}
 
+	var stateKey [32]byte
+	if _, err := rand.Read(stateKey[:]); err != nil {
+		return nil, errors.New("failed to generate oidc state key")
+	}
+	block, err := aes.NewCipher(stateKey[:])
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+
 	oc := &oidcClient{
 		issuer:       cfg.Issuer,
 		clientID:     cfg.ClientID,
@@ -98,7 +139,17 @@ func newOIDCClient(cfg OIDCConfig, origin string) (*oidcClient, error) {
 		jwksURL:      cfg.JWKSURL,
 		discoveryURL: cfg.DiscoveryURL,
 		httpClient:   hc,
-		keys:         map[string]crypto.PublicKey{},
+		stateAEAD:    aead,
+		now:          time.Now,
+		usedStates:   map[string]int64{},
+		keys:         map[string]jwkEntry{},
+	}
+	for _, u := range []string{oc.authURL, oc.tokenURL, oc.jwksURL} {
+		if u != "" {
+			if err := validateHTTPSURL(u); err != nil {
+				return nil, errors.New("oidc endpoints must be https")
+			}
+		}
 	}
 	if oc.authURL == "" || oc.tokenURL == "" || oc.jwksURL == "" {
 		if oc.discoveryURL == "" {
@@ -107,22 +158,99 @@ func newOIDCClient(cfg OIDCConfig, origin string) (*oidcClient, error) {
 		if err := validateHTTPSURL(oc.discoveryURL); err != nil {
 			return nil, errors.New("oidc discovery url must be https")
 		}
-	} else {
-		for _, u := range []string{oc.authURL, oc.tokenURL, oc.jwksURL} {
-			if err := validateHTTPSURL(u); err != nil {
-				return nil, errors.New("oidc endpoints must be https")
-			}
-		}
 	}
 	return oc, nil
 }
 
 func validateHTTPSURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("must be https")
 	}
 	return nil
+}
+
+func (c *oidcClient) currentTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *oidcClient) stateAAD(cookieName string) []byte {
+	return []byte("ledge-oidc-state-v1|" + cookieName + "|" + c.issuer)
+}
+
+func (c *oidcClient) sealState(cookieName, state, nonce, verifier string, exp int64) (string, error) {
+	plain, err := json.Marshal(sealedOIDCState{
+		State:    state,
+		Nonce:    nonce,
+		Verifier: verifier,
+		Exp:      exp,
+	})
+	if err != nil {
+		return "", err
+	}
+	iv := make([]byte, c.stateAEAD.NonceSize())
+	if _, err := rand.Read(iv); err != nil {
+		return "", err
+	}
+	sealed := c.stateAEAD.Seal(iv, iv, plain, c.stateAAD(cookieName))
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+func (c *oidcClient) openState(cookieName, rawCookie, wantState string, now time.Time) (nonce, verifier string, exp int64, ok bool) {
+	if len(rawCookie) == 0 || len(rawCookie) > maxSealedCookieLen {
+		return "", "", 0, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(rawCookie)
+	if err != nil {
+		return "", "", 0, false
+	}
+	ns := c.stateAEAD.NonceSize()
+	if len(raw) < ns+c.stateAEAD.Overhead() {
+		return "", "", 0, false
+	}
+	plain, err := c.stateAEAD.Open(nil, raw[:ns], raw[ns:], c.stateAAD(cookieName))
+	if err != nil {
+		return "", "", 0, false
+	}
+	var st sealedOIDCState
+	if err := json.Unmarshal(plain, &st); err != nil {
+		return "", "", 0, false
+	}
+	if len(st.State) != 64 || st.Nonce == "" || st.Verifier == "" || st.Exp <= 0 {
+		return "", "", 0, false
+	}
+	if subtle.ConstantTimeCompare([]byte(st.State), []byte(wantState)) != 1 {
+		return "", "", 0, false
+	}
+	if now.UTC().UnixMicro() >= st.Exp {
+		return "", "", 0, false
+	}
+	return st.Nonce, st.Verifier, st.Exp, true
+}
+
+func (c *oidcClient) consumeState(state string, exp int64, now time.Time) bool {
+	key := sha256Hex(state)
+	nowMicro := now.UTC().UnixMicro()
+
+	c.usedMu.Lock()
+	defer c.usedMu.Unlock()
+
+	for k, e := range c.usedStates {
+		if e <= nowMicro {
+			delete(c.usedStates, k)
+		}
+	}
+	if _, seen := c.usedStates[key]; seen {
+		return false
+	}
+	if len(c.usedStates) >= maxUsedOIDCStates {
+		return false
+	}
+	c.usedStates[key] = exp
+	return true
 }
 
 func (c *oidcClient) ensureEndpoints(ctx context.Context) (authURL, tokenURL, jwksURL string, err error) {
@@ -132,6 +260,9 @@ func (c *oidcClient) ensureEndpoints(ctx context.Context) (authURL, tokenURL, jw
 		c.mu.Unlock()
 		return authURL, tokenURL, jwksURL, nil
 	}
+	needAuth := c.authURL == ""
+	needToken := c.tokenURL == ""
+	needJWKS := c.jwksURL == ""
 	discURL := c.discoveryURL
 	c.mu.Unlock()
 
@@ -163,22 +294,45 @@ func (c *oidcClient) ensureEndpoints(ctx context.Context) (authURL, tokenURL, jw
 	if doc.Issuer != c.issuer {
 		return "", "", "", errors.New("oidc discovery issuer mismatch")
 	}
-	for _, u := range []string{doc.AuthorizationEndpoint, doc.TokenEndpoint, doc.JWKSURI} {
-		if err := validateHTTPSURL(u); err != nil {
+	if needAuth {
+		if err := validateHTTPSURL(doc.AuthorizationEndpoint); err != nil {
+			return "", "", "", errors.New("oidc discovery endpoint invalid")
+		}
+	}
+	if needToken {
+		if err := validateHTTPSURL(doc.TokenEndpoint); err != nil {
+			return "", "", "", errors.New("oidc discovery endpoint invalid")
+		}
+	}
+	if needJWKS {
+		if err := validateHTTPSURL(doc.JWKSURI); err != nil {
 			return "", "", "", errors.New("oidc discovery endpoint invalid")
 		}
 	}
 	c.mu.Lock()
-	c.authURL = doc.AuthorizationEndpoint
-	c.tokenURL = doc.TokenEndpoint
-	c.jwksURL = doc.JWKSURI
+	if c.authURL == "" {
+		c.authURL = doc.AuthorizationEndpoint
+	}
+	if c.tokenURL == "" {
+		c.tokenURL = doc.TokenEndpoint
+	}
+	if c.jwksURL == "" {
+		c.jwksURL = doc.JWKSURI
+	}
+	authURL, tokenURL, jwksURL = c.authURL, c.tokenURL, c.jwksURL
 	c.mu.Unlock()
-	return doc.AuthorizationEndpoint, doc.TokenEndpoint, doc.JWKSURI, nil
+	return authURL, tokenURL, jwksURL, nil
 }
 
 func (s *Server) oidcLogin(w http.ResponseWriter, r *http.Request) {
 	if s.oidc == nil {
 		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if allowed, waitSec := s.authLimiter.allow("login:"+clientIPKey(r.RemoteAddr), s.store.AuthNow()); !allowed {
+		s.diag.authDenied.Add(1)
+		w.Header().Set("Retry-After", strconv.Itoa(waitSec))
+		safeError(w, http.StatusTooManyRequests, "rate_limited", "Rate limit exceeded", true)
 		return
 	}
 	authURL, _, _, err := s.oidc.ensureEndpoints(r.Context())
@@ -205,18 +359,18 @@ func (s *Server) oidcLogin(w http.ResponseWriter, r *http.Request) {
 	challengeSum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(challengeSum[:])
 
-	stateHash := sha256Hex(stateRaw)
+	cookieName := s.oidcStateCookieName()
 	exp := s.store.AuthNow().UTC().Add(oidcStateTTL).UnixMicro()
-	if err := s.store.SaveOIDCState(r.Context(), stateHash, nonce, verifier, exp); err != nil {
-		w.Header().Set("Retry-After", "5")
-		safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
+	sealed, err := s.oidc.sealState(cookieName, stateRaw, nonce, verifier, exp)
+	if err != nil {
+		safeError(w, http.StatusInternalServerError, "internal", "Internal error", false)
 		return
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name:     oidcStateCookie,
-		Value:    stateRaw,
-		Path:     "/auth/callback",
+		Name:     cookieName,
+		Value:    sealed,
+		Path:     "/",
 		HttpOnly: true,
 		Secure:   s.isHTTPS,
 		SameSite: http.SameSiteLaxMode,
@@ -245,6 +399,12 @@ func (s *Server) oidcLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	if s.oidc == nil {
 		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if allowed, waitSec := s.authLimiter.allow("callback:"+clientIPKey(r.RemoteAddr), s.store.AuthNow()); !allowed {
+		s.diag.authDenied.Add(1)
+		w.Header().Set("Retry-After", strconv.Itoa(waitSec))
+		safeError(w, http.StatusTooManyRequests, "rate_limited", "Rate limit exceeded", true)
 		return
 	}
 	if len(r.URL.RawQuery) > 2048 {
@@ -280,30 +440,27 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stateCookie, err := r.Cookie(oidcStateCookie)
+	cookieName := s.oidcStateCookieName()
+	stateCookie, err := uniqueCookie(r, cookieName)
 	http.SetCookie(w, &http.Cookie{
-		Name:     oidcStateCookie,
+		Name:     cookieName,
 		Value:    "",
-		Path:     "/auth/callback",
+		Path:     "/",
 		HttpOnly: true,
 		Secure:   s.isHTTPS,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
-	if err != nil || stateCookie == nil || subtle.ConstantTimeCompare([]byte(stateCookie.Value), []byte(state)) != 1 {
+	if err != nil {
 		s.diag.authDenied.Add(1)
 		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
 		return
 	}
 
-	nonce, verifier, err := s.store.ConsumeOIDCState(r.Context(), sha256Hex(state))
-	if err != nil {
+	now := s.store.AuthNow().UTC()
+	nonce, verifier, exp, ok := s.oidc.openState(cookieName, stateCookie.Value, state, now)
+	if !ok || !s.oidc.consumeState(state, exp, now) {
 		s.diag.authDenied.Add(1)
-		if errors.Is(err, sqlite.ErrBusy) {
-			w.Header().Set("Retry-After", "5")
-			safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
-			return
-		}
 		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
 		return
 	}
@@ -413,10 +570,14 @@ func (c *oidcClient) verifyIDToken(ctx context.Context, rawJWT, wantNonce string
 		return "", errors.New("bad jwt sig")
 	}
 
-	key, err := c.keyFor(ctx, hdr.Kid)
+	entry, err := c.keyFor(ctx, hdr.Kid)
 	if err != nil {
 		return "", err
 	}
+	if entry.alg != "" && entry.alg != hdr.Alg {
+		return "", errors.New("jwk alg mismatch")
+	}
+	key := entry.pub
 	signingInput := []byte(parts[0] + "." + parts[1])
 	digest := sha256.Sum256(signingInput)
 	switch hdr.Alg {
@@ -525,60 +686,94 @@ func verifyAudience(raw json.RawMessage, wantAud, clientID, azp string) bool {
 	return true
 }
 
-func (c *oidcClient) keyFor(ctx context.Context, kid string) (crypto.PublicKey, error) {
-	c.mu.Lock()
-	if k, ok := c.keys[kid]; ok {
-		c.mu.Unlock()
-		return k, nil
+func (c *oidcClient) lookupKeyLocked(kid string) (jwkEntry, bool) {
+	if entry, ok := c.keys[kid]; ok {
+		return entry, true
 	}
 	if kid == "" && len(c.keys) == 1 {
-		for _, k := range c.keys {
-			c.mu.Unlock()
-			return k, nil
+		for _, entry := range c.keys {
+			return entry, true
 		}
 	}
-	since := time.Since(c.jwksFetch)
+	return jwkEntry{}, false
+}
+
+func (c *oidcClient) keyFor(ctx context.Context, kid string) (jwkEntry, error) {
+	c.mu.Lock()
+	if entry, ok := c.lookupKeyLocked(kid); ok {
+		c.mu.Unlock()
+		return entry, nil
+	}
 	c.mu.Unlock()
 
-	if since < oidcJWKSMinGap {
-		return nil, errors.New("unknown jwk kid")
-	}
 	if err := c.refreshJWKS(ctx); err != nil {
-		return nil, err
+		return jwkEntry{}, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if k, ok := c.keys[kid]; ok {
-		return k, nil
+	if entry, ok := c.lookupKeyLocked(kid); ok {
+		return entry, nil
 	}
-	if kid == "" && len(c.keys) == 1 {
-		for _, k := range c.keys {
-			return k, nil
-		}
-	}
-	return nil, errors.New("unknown jwk kid")
+	return jwkEntry{}, errors.New("unknown jwk kid")
 }
 
 func (c *oidcClient) refreshJWKS(ctx context.Context) error {
+	c.mu.Lock()
+	if call := c.jwksInFlight; call != nil {
+		c.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if !c.jwksAttempt.IsZero() && c.currentTime().Sub(c.jwksAttempt) < oidcJWKSMinGap {
+		c.mu.Unlock()
+		return errors.New("unknown jwk kid")
+	}
+	call := &jwksRefreshCall{done: make(chan struct{})}
+	c.jwksInFlight = call
+	c.mu.Unlock()
+
+	var parsed map[string]jwkEntry
+	var err error
+	defer func() {
+		c.mu.Lock()
+		c.jwksAttempt = c.currentTime()
+		if err == nil && parsed != nil {
+			c.keys = parsed
+		}
+		call.err = err
+		c.jwksInFlight = nil
+		close(call.done)
+		c.mu.Unlock()
+	}()
+
+	parsed, err = c.fetchJWKS(ctx)
+	return err
+}
+
+func (c *oidcClient) fetchJWKS(ctx context.Context) (map[string]jwkEntry, error) {
 	_, _, jwksURL, err := c.ensureEndpoints(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURL, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return errors.New("jwks fetch failed")
+		return nil, errors.New("jwks fetch failed")
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, oidcMaxRespBytes+1))
 	if err != nil || len(raw) > oidcMaxRespBytes {
-		return errors.New("jwks too large")
+		return nil, errors.New("jwks too large")
 	}
 	var set struct {
 		Keys []struct {
@@ -594,27 +789,41 @@ func (c *oidcClient) refreshJWKS(ctx context.Context) error {
 		} `json:"keys"`
 	}
 	if err := json.Unmarshal(raw, &set); err != nil {
-		return err
+		return nil, err
 	}
-	parsed := make(map[string]crypto.PublicKey, len(set.Keys))
+	seenKids := make(map[string]struct{}, len(set.Keys))
+	parsed := make(map[string]jwkEntry, len(set.Keys))
 	for _, jwk := range set.Keys {
 		if jwk.Use != "" && jwk.Use != "sig" {
 			continue
+		}
+		if jwk.Kid != "" {
+			if _, dup := seenKids[jwk.Kid]; dup {
+				return nil, errors.New("duplicate jwk kid")
+			}
+			seenKids[jwk.Kid] = struct{}{}
 		}
 		switch jwk.Kty {
 		case "RSA":
 			nb, err1 := base64.RawURLEncoding.DecodeString(jwk.N)
 			eb, err2 := base64.RawURLEncoding.DecodeString(jwk.E)
-			if err1 != nil || err2 != nil || len(nb) < 256 || len(eb) == 0 || len(eb) > 8 {
+			if err1 != nil || err2 != nil || len(nb) == 0 || len(nb) > 2048 || len(eb) == 0 || len(eb) > 8 {
+				continue
+			}
+			nInt := new(big.Int).SetBytes(nb)
+			if nInt.BitLen() < 2048 || nInt.BitLen() > 8192 {
 				continue
 			}
 			eVal := new(big.Int).SetBytes(eb)
-			if !eVal.IsInt64() || eVal.Int64() < 3 {
+			if !eVal.IsInt64() || eVal.Bit(0) != 1 || eVal.Int64() < 3 || eVal.Int64() > 1<<31-1 {
 				continue
 			}
-			parsed[jwk.Kid] = &rsa.PublicKey{
-				N: new(big.Int).SetBytes(nb),
-				E: int(eVal.Int64()),
+			parsed[jwk.Kid] = jwkEntry{
+				pub: &rsa.PublicKey{
+					N: nInt,
+					E: int(eVal.Int64()),
+				},
+				alg: jwk.Alg,
 			}
 		case "EC":
 			if jwk.Crv != "P-256" {
@@ -630,21 +839,20 @@ func (c *oidcClient) refreshJWKS(ctx context.Context) error {
 			if !elliptic.P256().IsOnCurve(xInt, yInt) {
 				continue
 			}
-			parsed[jwk.Kid] = &ecdsa.PublicKey{
-				Curve: elliptic.P256(),
-				X:     xInt,
-				Y:     yInt,
+			parsed[jwk.Kid] = jwkEntry{
+				pub: &ecdsa.PublicKey{
+					Curve: elliptic.P256(),
+					X:     xInt,
+					Y:     yInt,
+				},
+				alg: jwk.Alg,
 			}
 		}
 	}
 	if len(parsed) == 0 {
-		return errors.New("no valid jwks keys")
+		return nil, errors.New("no valid jwks keys")
 	}
-	c.mu.Lock()
-	c.keys = parsed
-	c.jwksFetch = time.Now()
-	c.mu.Unlock()
-	return nil
+	return parsed, nil
 }
 
 func randHexString(nBytes int) (string, error) {

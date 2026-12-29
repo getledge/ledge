@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/scott/ledge/internal/model"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 //go:embed web/*
@@ -95,6 +96,9 @@ type view struct {
 	PageCursor      string
 	Detail          *model.Record
 	Attrs           []attrNode
+	Surrounding     *sqlite.SurroundingResult
+	Histogram       *histogramView
+	CLICommand      string
 	Status          string
 	Code            string
 	Generation      string

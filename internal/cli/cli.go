@@ -90,6 +90,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runTail(ctx, args[1:], stdout, stderr)
 	case "detail":
 		return runDetail(ctx, args[1:], stdout, stderr)
+	case "context":
+		return runContext(ctx, args[1:], stdout, stderr)
 	case "sources":
 		return runSources(ctx, args[1:], stdout, stderr)
 	case "views":
@@ -110,7 +112,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func printRootUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: ledge <subcommand> [flags]")
-	fmt.Fprintln(w, "Headless subcommands:   query, tail, detail, sources, views, diagnostics, errors")
+	fmt.Fprintln(w, "Headless subcommands:   query, tail, detail, context, sources, views, diagnostics, errors")
 	fmt.Fprintln(w, "Server/ops subcommands: serve, backup, restore, version")
 }
 

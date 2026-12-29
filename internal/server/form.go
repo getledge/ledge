@@ -16,6 +16,10 @@ import (
 var errForm = errors.New("form validation failed")
 
 func (s *Server) form(w http.ResponseWriter, r *http.Request) (sqlite.Session, bool) {
+	return s.formWithExtra(w, r)
+}
+
+func (s *Server) formWithExtra(w http.ResponseWriter, r *http.Request, extraAllowed ...string) (sqlite.Session, bool) {
 	sess, err := s.readSession(r)
 	if err != nil {
 		s.writeSessionErr(w, r, err)
@@ -56,6 +60,9 @@ func (s *Server) form(w http.ResponseWriter, r *http.Request) (sqlite.Session, b
 		"sequence": true, "origin": true, "cursor": true,
 		"preset": true, "intent": true, "view": true,
 		"path": true, "op": true, "ptype": true, "pval": true,
+	}
+	for _, k := range extraAllowed {
+		allowed[k] = true
 	}
 	multi := map[string]bool{
 		"term": true, "source": true, "path": true, "op": true, "ptype": true, "pval": true,

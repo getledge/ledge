@@ -36,24 +36,26 @@ type apiErrorBody struct {
 }
 
 type apiQueryRequest struct {
-	From        string            `json:"from"`
-	To          string            `json:"to"`
-	Preset      string            `json:"preset"`
-	View        string            `json:"view"`
-	Sources     []string          `json:"sources"`
-	MinSeverity int               `json:"min_severity"`
-	Terms       []string          `json:"terms"`
-	Predicates  []model.Predicate `json:"predicates"`
-	TraceID     string            `json:"trace_id"`
-	Limit       int               `json:"limit"`
-	Cursor      string            `json:"cursor"`
+	From             string            `json:"from"`
+	To               string            `json:"to"`
+	Preset           string            `json:"preset"`
+	View             string            `json:"view"`
+	Sources          []string          `json:"sources"`
+	MinSeverity      int               `json:"min_severity"`
+	Terms            []string          `json:"terms"`
+	Predicates       []model.Predicate `json:"predicates"`
+	TraceID          string            `json:"trace_id"`
+	Limit            int               `json:"limit"`
+	Cursor           string            `json:"cursor"`
+	IncludeHistogram bool              `json:"include_histogram"`
 }
 
 type apiQueryResponse struct {
-	Rows       []model.Record `json:"rows"`
-	NextCursor string         `json:"next_cursor"`
-	HasMore    bool           `json:"has_more"`
-	Watermark  int64          `json:"watermark"`
+	Rows       []model.Record          `json:"rows"`
+	NextCursor string                  `json:"next_cursor"`
+	HasMore    bool                    `json:"has_more"`
+	Watermark  int64                   `json:"watermark"`
+	Histogram  *sqlite.HistogramResult `json:"histogram,omitempty"`
 }
 
 type apiEventResponse struct {
@@ -391,12 +393,21 @@ func (s *Server) apiQueryPOST(w http.ResponseWriter, r *http.Request) {
 	if rows == nil {
 		rows = []model.Record{}
 	}
-	writeAPIJSON(w, http.StatusOK, apiQueryResponse{
+	resp := apiQueryResponse{
 		Rows:       rows,
 		NextCursor: page.Next,
 		HasMore:    page.Next != "",
 		Watermark:  wm,
-	})
+	}
+	if req.IncludeHistogram {
+		hist, err := s.store.Histogram(r.Context(), scope, q, defaultHistogramCount)
+		if err != nil {
+			s.writeAPIStoreError(w, err)
+			return
+		}
+		resp.Histogram = &hist
+	}
+	writeAPIJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) apiEventGET(w http.ResponseWriter, r *http.Request) {

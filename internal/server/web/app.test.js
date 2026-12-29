@@ -980,3 +980,73 @@ test('keyboard navigation j/k/Escape and editable target suppression', () => {
   assert.strictEqual(region.hidden, false);
   assert.strictEqual(doc.activeElement, b2);
 });
+
+test('surrounding swap keeps detail open, copy CLI uses clipboard, and export form does not disable button', async () => {
+  const env = makeEnv();
+  const docListeners = {};
+  const statusEl = env.elements['status'];
+  statusEl.focusCount = 0;
+  statusEl.focus = () => { statusEl.focusCount++; };
+  const detailRegion = env.elements['detail-region'];
+  detailRegion.innerHTML = '<section class="detail">Event details</section>';
+  const resultsRegion = env.elements['results-region'];
+  resultsRegion.hidden = true;
+  let surroundingFocused = 0;
+  env.elements['surrounding-heading'] = { focus: () => { surroundingFocused++; } };
+
+  env.sandbox.document.addEventListener = (type, cb) => {
+    (docListeners[type] = docListeners[type] || []).push(cb);
+  };
+  let copiedText = '';
+  env.sandbox.navigator = {
+    clipboard: {
+      writeText: (text) => {
+        copiedText = text;
+        return Promise.resolve();
+      }
+    }
+  };
+  env.sandbox.setTimeout = (fn) => { fn(); return 1; };
+
+  vm.runInNewContext(fs.readFileSync(APP_PATH, 'utf8'), env.sandbox);
+
+  // 1. /investigate/context sets kind=surrounding, allows swap, and preserves #detail-region.
+  const xhr = {
+    status: 200,
+    responseURL: 'http://localhost:8080/investigate/context',
+    getResponseHeader: (name) => ({
+      'Content-Type': 'text/html; charset=utf-8',
+      'X-Fragment-Kind': 'surrounding',
+      'X-Generation': '2',
+      'X-Sequence': '2',
+      'X-Selection': '42',
+      'X-Origin': '42'
+    }[name] || '')
+  };
+  const cfgEv = { detail: { path: '/investigate/context', parameters: { id: '42' } }, preventDefault: () => { throw new Error('unexpected preventDefault'); } };
+  env.listeners['htmx:configRequest'](cfgEv);
+  env.listeners['htmx:beforeRequest']({ detail: { xhr, requestConfig: { path: '/investigate/context', parameters: { id: '42' } } } });
+  let swapPrevented = false;
+  env.listeners['htmx:beforeSwap']({ detail: { xhr }, preventDefault: () => { swapPrevented = true; } });
+  assert.strictEqual(swapPrevented, false);
+  env.listeners['htmx:afterSwap']({ detail: { xhr } });
+  assert.strictEqual(detailRegion.innerHTML, '<section class="detail">Event details</section>');
+  assert.strictEqual(resultsRegion.hidden, true);
+  assert.strictEqual(surroundingFocused, 1);
+
+  // 2. Clicking btn-copy-cli copies data-cli-cmd and announces status.
+  const cliBtn = {
+    id: 'btn-copy-cli',
+    getAttribute: (k) => (k === 'data-cli-cmd' ? "ledge query --url 'https://<PUBLIC_HOST>' --token-file /path/to/read.token" : null)
+  };
+  for (const cb of docListeners.click || []) cb({ target: cliBtn });
+  await Promise.resolve();
+  assert.strictEqual(copiedText, "ledge query --url 'https://<PUBLIC_HOST>' --token-file /path/to/read.token");
+  assert.strictEqual(statusEl.textContent, 'CLI command copied');
+
+  // 3. Submitting a form with data-no-disable="true" keeps its button enabled.
+  const exportBtn = { tagName: 'BUTTON', isConnected: true, disabled: false, setAttribute: () => {} };
+  const exportForm = { getAttribute: (k) => (k === 'data-no-disable' ? 'true' : null) };
+  for (const cb of docListeners.submit || []) cb({ target: exportForm, submitter: exportBtn });
+  assert.strictEqual(exportBtn.disabled, false);
+});

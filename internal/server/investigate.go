@@ -206,6 +206,12 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, sess sqlite.S
 	v.Rows = page.Rows
 	v.NextCursor = page.Next
 	v.PageCursor = f.Cursor
+	v.CLICommand = buildCLICommand(q)
+	if hist, herr := s.store.Histogram(r.Context(), scopeFor(sess), q, defaultHistogramCount); herr == nil {
+		v.Histogram = buildHistogramView(hist)
+	} else if errors.Is(herr, sqlite.ErrTooBroad) || errors.Is(herr, sqlite.ErrQueryTimeout) {
+		v.Histogram = &histogramView{Omitted: true}
+	}
 	v.Status = copyResults
 	v.Code = "results"
 	v.Focus = "results"

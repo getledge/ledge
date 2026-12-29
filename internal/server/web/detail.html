@@ -3,11 +3,21 @@
 {{if .Detail}}
 <section class="detail" data-event-id="{{.Detail.EventID}}" data-ingest-id="{{.Detail.IngestID}}" data-severity="{{.Detail.SeverityNumber}}" data-time="{{.Detail.EventTime}}" data-source="{{.Detail.SourceID}}">
 <h2 id="detail-heading" tabindex="-1"{{if eq .Focus "detail"}} autofocus{{end}}>Event details</h2>
+<div class="detail-actions">
 <form method="POST" action="/investigate/search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">
 {{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
 <input type="hidden" name="origin" value="{{.Detail.IngestID}}">
 <button type="submit" id="btn-back">Back to results</button>
 </form>
+<form class="context-form" method="POST" action="/investigate/context" hx-post="/investigate/context" hx-target="#surrounding-region" hx-swap="outerHTML">
+{{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
+<input type="hidden" name="id" value="{{.Detail.IngestID}}">
+<input type="hidden" name="before" value="10">
+<input type="hidden" name="after" value="10">
+<button type="submit" id="btn-surrounding">Surrounding logs (±10)</button>
+</form>
+</div>
+{{template "surrounding-body" .}}
 <dl class="detail-meta">
 <dt>Event time</dt><dd>{{formatUTC .Detail.EventTime "2006-01-02 15:04:05.000000"}} UTC</dd>
 <dt>Received</dt><dd>{{formatUTC .Detail.ReceivedAt "2006-01-02 15:04:05.000000"}} UTC</dd>
@@ -66,6 +76,49 @@
 </section>
 {{end}}
 </div>
+{{end}}
+
+{{define "surrounding-body"}}
+<div id="surrounding-region" data-fragment-kind="surrounding" data-generation="{{.Generation}}" data-sequence="{{.Sequence}}" data-selection="{{.Selection}}" data-origin="{{.OriginID}}">
+{{if .Surrounding}}
+<section class="surrounding" aria-labelledby="surrounding-heading">
+<h3 id="surrounding-heading" tabindex="-1"{{if eq .Focus "surrounding"}} autofocus{{end}}>Surrounding logs (±10)</h3>
+<ul class="results log-rows surrounding-rows">
+{{range .Surrounding.Before}}
+<li class="log-row surrounding-before" data-ingest-id="{{.IngestID}}" data-severity="{{.SeverityNumber}}" data-time="{{.EventTime}}" data-source="{{.SourceID}}">
+<time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "2006-01-02 15:04:05.000"}} UTC</time>
+<span class="severity {{sevClass .SeverityNumber}}">{{.SeverityText}}</span>
+<span class="source">{{srcLabel $.Sources .SourceID}}</span>
+<span class="message">{{.Message}}</span>
+{{if .TraceID}}<span class="trace-badge" title="{{.TraceID}}">trace:{{shortTrace .TraceID}}</span>{{end}}
+</li>
+{{end}}
+<li class="log-row surrounding-anchor" aria-current="true" data-ingest-id="{{.Surrounding.Anchor.IngestID}}" data-severity="{{.Surrounding.Anchor.SeverityNumber}}" data-time="{{.Surrounding.Anchor.EventTime}}" data-source="{{.Surrounding.Anchor.SourceID}}">
+<span class="badge anchor-badge">Anchor</span>
+<time class="log-time" datetime="{{.Surrounding.Anchor.EventTime}}">{{formatUTC .Surrounding.Anchor.EventTime "2006-01-02 15:04:05.000"}} UTC</time>
+<span class="severity {{sevClass .Surrounding.Anchor.SeverityNumber}}">{{.Surrounding.Anchor.SeverityText}}</span>
+<span class="source">{{srcLabel $.Sources .Surrounding.Anchor.SourceID}}</span>
+<span class="message">{{.Surrounding.Anchor.Message}}</span>
+{{if .Surrounding.Anchor.TraceID}}<span class="trace-badge" title="{{.Surrounding.Anchor.TraceID}}">trace:{{shortTrace .Surrounding.Anchor.TraceID}}</span>{{end}}
+</li>
+{{range .Surrounding.After}}
+<li class="log-row surrounding-after" data-ingest-id="{{.IngestID}}" data-severity="{{.SeverityNumber}}" data-time="{{.EventTime}}" data-source="{{.SourceID}}">
+<time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "2006-01-02 15:04:05.000"}} UTC</time>
+<span class="severity {{sevClass .SeverityNumber}}">{{.SeverityText}}</span>
+<span class="source">{{srcLabel $.Sources .SourceID}}</span>
+<span class="message">{{.Message}}</span>
+{{if .TraceID}}<span class="trace-badge" title="{{.TraceID}}">trace:{{shortTrace .TraceID}}</span>{{end}}
+</li>
+{{end}}
+</ul>
+</section>
+{{end}}
+</div>
+{{end}}
+
+{{define "surrounding"}}
+{{template "surrounding-body" .}}
+<p id="status" hx-swap-oob="true" aria-live="polite" tabindex="-1" data-code="{{.Code}}">{{.Status}}</p>
 {{end}}
 
 {{define "detail"}}

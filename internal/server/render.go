@@ -54,6 +54,22 @@ var tmpl = template.Must(template.New("root").Funcs(template.FuncMap{
 		}
 		return s
 	},
+	"sevClass": func(n int) string {
+		switch {
+		case n >= 21:
+			return "sev-fatal"
+		case n >= 17:
+			return "sev-error"
+		case n >= 13:
+			return "sev-warn"
+		case n >= 9:
+			return "sev-info"
+		case n >= 5:
+			return "sev-debug"
+		default:
+			return "sev-trace"
+		}
+	},
 }).ParseFS(embedFS, "web/*.html"))
 
 type sourceInfo struct {
@@ -69,6 +85,10 @@ type savedInfo struct {
 
 type view struct {
 	CSRF            string
+	Role            string
+	WorkspaceID     string
+	Subject         string
+	IsOperator      bool
 	Query           model.Query
 	Rows            []model.Record
 	NextCursor      string
@@ -91,6 +111,7 @@ type view struct {
 	Focus           string
 	NoEvents        bool
 	SuppressResults bool
+	SyncFilters     bool
 	Partial         bool
 	LiveStatus      string
 	LiveState       string

@@ -110,8 +110,15 @@ func stringSliceEq(a, b []string) bool {
 	return true
 }
 
+func normPredType(op, typ string) string {
+	if op == "exists" && (typ == "" || typ == "any" || typ == "exists") {
+		return ""
+	}
+	return typ
+}
+
 func predEq(a, b model.Predicate) bool {
-	if a.Op != b.Op || a.Type != b.Type || len(a.Path) != len(b.Path) {
+	if a.Op != b.Op || normPredType(a.Op, a.Type) != normPredType(b.Op, b.Type) || len(a.Path) != len(b.Path) {
 		return false
 	}
 	for i := range a.Path {

@@ -7,20 +7,21 @@
 <form id="detail-form" method="POST" action="/investigate/detail" hx-post="/investigate/detail" hx-target="#detail-region" hx-swap="outerHTML" hx-sync="this:drop">
 {{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
 </form>
-<ul class="results">
+<ul class="results log-rows">
 {{range .Rows}}
-<li data-event-id="{{.EventID}}" data-ingest-id="{{.IngestID}}" data-severity="{{.SeverityNumber}}" data-time="{{.EventTime}}" data-source="{{.SourceID}}"{{if .TraceID}} data-trace-id="{{.TraceID}}"{{end}}>
-<time datetime="{{.EventTime}}">{{formatUTC .EventTime "2006-01-02 15:04:05"}} UTC</time>
-<span class="severity">{{.SeverityText}}</span>
+<li class="log-row" data-event-id="{{.EventID}}" data-ingest-id="{{.IngestID}}" data-severity="{{.SeverityNumber}}" data-time="{{.EventTime}}" data-source="{{.SourceID}}"{{if .TraceID}} data-trace-id="{{.TraceID}}"{{end}}>
+<time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "2006-01-02 15:04:05"}} UTC</time>
+<span class="severity {{sevClass .SeverityNumber}}">{{.SeverityText}}</span>
 <span class="source">{{srcLabel $.Sources .SourceID}}</span>
-{{if .TraceID}}<span class="trace-badge" title="{{.TraceID}}">trace:{{shortTrace .TraceID}}</span>{{end}}
 <span class="message">{{.Message}}</span>
-<button type="submit" form="detail-form" name="id" value="{{.IngestID}}" id="event-{{.IngestID}}-open"{{if and (eq $.Focus "results") (eq $.OriginID .IngestID)}} autofocus{{end}}>Open details</button>
+{{if .TraceID}}<span class="trace-badge" title="{{.TraceID}}">trace:{{shortTrace .TraceID}}</span>{{end}}
+<button type="submit" class="row-action" form="detail-form" name="id" value="{{.IngestID}}" id="event-{{.IngestID}}-open"{{if and (eq $.Focus "results") (eq $.OriginID .IngestID)}} autofocus{{end}}>Open details</button>
 </li>
 {{end}}
 </ul>
 {{else if .NoEvents}}
 <p>No events in this window</p>
+{{if and .SourcesOK (not .Sources) .IsOperator}}<p><a href="/admin/sources">Register source</a></p>{{end}}
 {{else}}
 <p>No matching events</p>
 {{end}}
@@ -45,7 +46,11 @@
 {{define "results"}}
 {{template "results-body" .}}
 <p id="status" hx-swap-oob="true" aria-live="polite" tabindex="-1" data-code="{{.Code}}">{{.Status}}</p>
+{{if .SyncFilters}}
+{{template "filters-form-oob" .}}
+{{else}}
 <input type="text" id="f-from" name="from" hx-swap-oob="true" value="{{.Query.From}}">
 <input type="text" id="f-to" name="to" hx-swap-oob="true" value="{{.Query.To}}">
 <input type="text" id="f-trace-id" name="trace_id" hx-swap-oob="true" value="{{.Query.TraceID}}" maxlength="128" autocomplete="off">
+{{end}}
 {{end}}

@@ -1,3 +1,27 @@
+{{define "topbar"}}
+<header class="topbar">
+<div class="topbar-inner">
+<div class="topbar-left">
+<h1><a class="brand" href="/investigate">Ledge</a></h1>
+<nav class="topnav" aria-label="Primary">
+<a href="/investigate">Investigate</a>
+{{if .IsOperator}}<a href="/admin/sources">Sources</a>{{end}}
+</nav>
+</div>
+<div class="topbar-right">
+{{if .WorkspaceID}}<span class="badge nav-ws" title="Workspace">{{.WorkspaceID}}</span>{{end}}
+{{if .Role}}<span class="badge nav-role" title="Role">{{.Role}}</span>{{end}}
+{{if .CSRF}}
+<form class="logout-form" method="POST" action="/logout">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button type="submit" id="btn-logout">Log out</button>
+</form>
+{{end}}
+</div>
+</div>
+</header>
+{{end}}
+
 {{define "page"}}
 <!DOCTYPE html>
 <html lang="en" hx-history="false" hx-push-url="false" hx-replace-url="false">
@@ -13,7 +37,7 @@
 </head>
 <body>
 <a class="skiplink" href="#investigation">Skip to main content</a>
-<header><h1>Ledge</h1><p class="banner">Historical search, plus a live tail of new events.</p></header>
+{{template "topbar" .}}
 <main id="investigation" tabindex="-1" hx-sync="#investigation:replace">
 <div class="layout">
 {{template "filters" .}}
@@ -29,8 +53,7 @@
 </html>
 {{end}}
 
-{{define "filters-form"}}
-<form id="filters" method="POST" action="/investigate/search">
+{{define "filters-form-inner"}}
 <button type="submit" class="implicit-search" id="btn-search-implicit" name="intent" value="search" tabindex="-1" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">Search</button>
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <input type="hidden" name="generation" value="{{.Generation}}">
@@ -39,7 +62,7 @@
 <legend>Investigate</legend>
 {{if and .SourcesOK (not .Sources)}}
 <p>No sources yet</p>
-<p><a href="/investigate">Register source</a></p>
+{{if .IsOperator}}<p><a href="/admin/sources">Register source</a></p>{{else}}<p>Ask a workspace operator to register a source.</p>{{end}}
 {{end}}
 <label for="source-select">Sources</label>
 <select id="source-select" name="source" multiple{{if eq .Focus "source"}} autofocus{{end}}>
@@ -87,6 +110,8 @@
 <input type="text" id="pred-{{add $i 1}}" name="path" value="{{$p.Path}}">
 <select name="op" aria-label="Operator {{add $i 1}}">
 <option value="eq"{{if eq $p.Op "eq"}} selected{{end}}>eq</option>
+<option value="neq"{{if eq $p.Op "neq"}} selected{{end}}>neq</option>
+<option value="exists"{{if eq $p.Op "exists"}} selected{{end}}>exists</option>
 <option value="missing"{{if eq $p.Op "missing"}} selected{{end}}>missing</option>
 </select>
 <select name="ptype" aria-label="Type {{add $i 1}}">
@@ -107,10 +132,23 @@
 <button type="submit" id="btn-search" name="intent" value="search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">Search</button>
 <button type="submit" id="btn-clear" name="intent" value="clear">Clear filters</button>
 </div>
+{{if .IsOperator}}
 <label for="view-name">View name</label>
 <input type="text" id="view-name" name="view" maxlength="32" autocomplete="off">
 <button type="submit" id="btn-save-view" name="intent" value="save_view">Save view</button>
+{{end}}
 </fieldset>
+{{end}}
+
+{{define "filters-form"}}
+<form id="filters" method="POST" action="/investigate/search">
+{{template "filters-form-inner" .}}
+</form>
+{{end}}
+
+{{define "filters-form-oob"}}
+<form id="filters" hx-swap-oob="outerHTML" method="POST" action="/investigate/search">
+{{template "filters-form-inner" .}}
 </form>
 {{end}}
 
@@ -127,7 +165,7 @@
 <input type="hidden" name="generation" value="{{$.Generation}}">
 <input type="hidden" name="sequence" value="{{$.Sequence}}">
 <button type="submit" name="intent" value="open_view">Open {{.Name}}</button>
-<button type="submit" name="intent" value="delete_view">Delete</button>
+{{if $.IsOperator}}<button type="submit" name="intent" value="delete_view">Delete</button>{{end}}
 </form>
 </li>
 {{end}}

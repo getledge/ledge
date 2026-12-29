@@ -7,6 +7,7 @@ var seq=1;
 var authed=true;
 var reqMeta=new WeakMap();
 var pendingAbort=null;
+var lastRowBtn=null;
 
 function bump(){
 gen=Math.min(gen+1,1000000000);
@@ -69,6 +70,7 @@ if(lf[j].remove)lf[j].remove();
 }
 
 function clearProtected(){
+lastRowBtn=null;
 var region=resultsEl();
 if(region)region.innerHTML="";
 var d=doc.getElementById("detail-region");
@@ -832,5 +834,72 @@ var t=e.target;
 if(!t||t.id!=="live-rows")return;
 onLiveScroll();
 },true);
+function isEditableTarget(t){
+if(!t)return false;
+var tag=t.tagName?String(t.tagName).toUpperCase():"";
+if(tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT")return true;
+if(t.isContentEditable)return true;
+if(t.getAttribute){
+var ce=t.getAttribute("contenteditable");
+if(ce!==null&&ce!=="false")return true;
+}
+return false;
+}
+function rowButtons(){
+var region=resultsEl();
+if(!region||region.hidden||!region.querySelectorAll)return [];
+return region.querySelectorAll('button[id$="-open"]')||[];
+}
+doc.addEventListener("keydown",function(e){
+if(!e||e.ctrlKey||e.metaKey||e.altKey)return;
+if(isEditableTarget(e.target))return;
+var key=e.key;
+if(key==="Escape"){
+var dr=doc.getElementById("detail-region");
+if(!dr)return;
+var hasDetail=!!(dr.innerHTML&&String(dr.innerHTML).trim())||!!(dr.children&&dr.children.length>0);
+if(!hasDetail)return;
+var origin=(dr.getAttribute&&dr.getAttribute("data-origin"))||"";
+dr.innerHTML="";
+var region=resultsEl();
+if(region){
+region.hidden=false;
+if(region.removeAttribute)region.removeAttribute("inert");
+}
+var targetBtn=null;
+if(origin)targetBtn=doc.getElementById("event-"+origin+"-open");
+if(!targetBtn&&lastRowBtn&&lastRowBtn.isConnected!==false)targetBtn=lastRowBtn;
+if(!targetBtn){
+var allBtns=rowButtons();
+if(allBtns.length>0)targetBtn=allBtns[0];
+}
+if(targetBtn&&targetBtn.focus){
+lastRowBtn=targetBtn;
+targetBtn.focus();
+}
+if(e.preventDefault)e.preventDefault();
+return;
+}
+if(key!=="j"&&key!=="k")return;
+var btns=rowButtons();
+if(!btns.length)return;
+var active=doc.activeElement;
+var idx=-1;
+for(var i=0;i<btns.length;i++){
+if(btns[i]===active){idx=i;break;}
+}
+var nextIdx=0;
+if(key==="j"){
+nextIdx=idx<0?0:Math.min(idx+1,btns.length-1);
+}else{
+nextIdx=idx<=0?0:idx-1;
+}
+var btn=btns[nextIdx];
+if(btn&&btn.focus){
+lastRowBtn=btn;
+btn.focus();
+if(e.preventDefault)e.preventDefault();
+}
+});
 initLiveClient();
 })();

@@ -225,3 +225,56 @@ func TestPredicateTrailingTokensRejected(t *testing.T) {
 		t.Fatalf("CanonicalAttributes trailing bracket: got %v want ErrValidation", err)
 	}
 }
+
+func TestPredicatesNeqAndExists(t *testing.T) {
+	valid := []struct {
+		name string
+		p    Predicate
+	}{
+		{"neq-string", Predicate{Path: []string{"env"}, Op: "neq", Type: "string", Value: []byte(`"prod"`)}},
+		{"neq-integer", Predicate{Path: []string{"task", "attempt"}, Op: "neq", Type: "integer", Value: []byte(`1`)}},
+		{"neq-real", Predicate{Path: []string{"ratio"}, Op: "neq", Type: "real", Value: []byte(`1.5`)}},
+		{"neq-bool-true", Predicate{Path: []string{"ok"}, Op: "neq", Type: "boolean", Value: []byte(`true`)}},
+		{"neq-bool-false", Predicate{Path: []string{"ok"}, Op: "neq", Type: "boolean", Value: []byte(`false`)}},
+		{"exists-empty-type", Predicate{Path: []string{"task", "attempt"}, Op: "exists"}},
+		{"exists-any-type", Predicate{Path: []string{"task", "attempt"}, Op: "exists", Type: "any"}},
+		{"exists-exists-type", Predicate{Path: []string{"task", "attempt"}, Op: "exists", Type: "exists"}},
+	}
+	for _, tc := range valid {
+		t.Run(tc.name, func(t *testing.T) {
+			q := baseQuery()
+			q.Predicates = []Predicate{tc.p}
+			if err := ValidateQuery(q); err != nil {
+				t.Fatalf("expected valid predicate %+v, got %v", tc.p, err)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name string
+		p    Predicate
+		want error
+	}{
+		{"neq-null", Predicate{Path: []string{"a"}, Op: "neq", Type: "null", Value: []byte("null")}, ErrValidation},
+		{"neq-empty-type", Predicate{Path: []string{"a"}, Op: "neq", Type: "", Value: []byte(`"x"`)}, ErrValidation},
+		{"neq-bad-int", Predicate{Path: []string{"a"}, Op: "neq", Type: "integer", Value: []byte("1.5")}, ErrValidation},
+		{"neq-int-trailing", Predicate{Path: []string{"a"}, Op: "neq", Type: "integer", Value: []byte("1]")}, ErrValidation},
+		{"neq-bad-real", Predicate{Path: []string{"a"}, Op: "neq", Type: "real", Value: []byte("true")}, ErrValidation},
+		{"neq-bad-bool", Predicate{Path: []string{"a"}, Op: "neq", Type: "boolean", Value: []byte("1")}, ErrValidation},
+		{"neq-bad-string", Predicate{Path: []string{"a"}, Op: "neq", Type: "string", Value: []byte(`unquoted`)}, ErrValidation},
+		{"neq-str-trailing", Predicate{Path: []string{"a"}, Op: "neq", Type: "string", Value: []byte(`"a" "b"`)}, ErrValidation},
+		{"neq-bad-path", Predicate{Path: []string{"a.b"}, Op: "neq", Type: "string", Value: []byte(`"x"`)}, ErrUnsupportedPath},
+		{"exists-with-value", Predicate{Path: []string{"a"}, Op: "exists", Value: []byte(`"x"`)}, ErrValidation},
+		{"exists-bad-type", Predicate{Path: []string{"a"}, Op: "exists", Type: "string"}, ErrValidation},
+		{"exists-bad-path", Predicate{Path: []string{"a[0]"}, Op: "exists"}, ErrUnsupportedPath},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			q := baseQuery()
+			q.Predicates = []Predicate{tc.p}
+			if err := ValidateQuery(q); err != tc.want {
+				t.Fatalf("ValidateQuery(%+v): got %v want %v", tc.p, err, tc.want)
+			}
+		})
+	}
+}

@@ -376,6 +376,7 @@ func (s *Server) livePoll(w http.ResponseWriter, r *http.Request, sess sqlite.Se
 		return !page.CaughtUp, page.AsOf
 	}
 	v := view{
+		CSRF:         sess.CSRF,
 		Rows:         page.Rows,
 		LiveReceived: strconv.FormatInt(page.Cursor.ReceivedAt, 10),
 		LiveIngest:   strconv.FormatInt(page.Cursor.IngestID, 10),

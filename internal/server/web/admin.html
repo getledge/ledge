@@ -10,11 +10,9 @@
 <script src="/assets/admin.js" defer></script>
 </head>
 <body>
-<header>
-<h1>Ledge Sources</h1>
-<p class="banner">Workspace: {{.WorkspaceID}} | <a href="/investigate">Investigate</a></p>
-</header>
-<main id="admin-sources">
+<a class="skiplink" href="#admin-sources">Skip to main content</a>
+{{template "topbar" .}}
+<main id="admin-sources" tabindex="-1">
 {{if .Notice}}<p id="admin-notice" role="status">{{.Notice}}</p>{{end}}
 {{if .MintedToken}}
 <section id="minted-token" class="detail">

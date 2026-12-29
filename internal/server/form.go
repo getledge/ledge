@@ -149,7 +149,7 @@ func parseQuery(r *http.Request) (model.Query, error) {
 	return q, nil
 }
 
-var intentRe = regexp.MustCompile(`^(search|add_term|add_pred|clear|save_view|open_view|delete_view|remove_term:[0-7]|remove_pred:[0-7])$`)
+var intentRe = regexp.MustCompile(`^(search|filter|add_term|add_pred|clear|save_view|open_view|delete_view|remove_term:[0-7]|remove_pred:[0-7])$`)
 
 var viewNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
@@ -249,15 +249,18 @@ func (f uiForm) searchPreds() ([]model.Predicate, error) {
 func predFromInput(p predInput) (model.Predicate, error) {
 	segs := strings.Split(p.Path, ".")
 	pred := model.Predicate{Path: segs, Op: p.Op}
-	if p.Op == "missing" {
+	if p.Op == "missing" || p.Op == "exists" {
 		return pred, nil
 	}
-	if p.Op != "eq" {
+	if p.Op != "eq" && p.Op != "neq" {
 		return pred, errForm
 	}
 	pred.Type = p.Type
 	switch p.Type {
 	case "null":
+		if p.Op == "neq" {
+			return pred, errForm
+		}
 		pred.Value = []byte("null")
 	case "boolean":
 		if p.Value != "true" && p.Value != "false" {
@@ -291,7 +294,7 @@ func inputsFromPreds(preds []model.Predicate) []predInput {
 			if err := json.Unmarshal(p.Value, &s); err == nil {
 				in.Value = s
 			}
-		case "null":
+		case "null", "", "any", "exists":
 		default:
 			in.Value = strings.TrimSpace(string(p.Value))
 		}

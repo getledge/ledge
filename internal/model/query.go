@@ -116,7 +116,18 @@ func validatePredicate(p *Predicate) error {
 		}
 		p.Value = nil
 		return nil
+	case "exists":
+		if (p.Type != "" && p.Type != "any" && p.Type != "exists") || len(bytes.TrimSpace(p.Value)) != 0 {
+			return ErrValidation
+		}
+		p.Value = nil
+		return nil
 	case "eq":
+		return validateEq(p)
+	case "neq":
+		if p.Type == "null" {
+			return ErrValidation
+		}
 		return validateEq(p)
 	default:
 		return ErrValidation

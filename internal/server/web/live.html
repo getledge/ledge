@@ -30,7 +30,7 @@
 </div>
 </form>
 <div id="live-ack" hidden></div>
-<ul id="live-rows" class="results"></ul>
+<ul id="live-rows" class="results log-rows"></ul>
 <div id="live-incoming" hidden></div>
 </section>
 {{end}}
@@ -41,14 +41,21 @@
 
 {{define "live-batch"}}
 <div id="live-batch" data-cursor-received="{{.LiveReceived}}" data-cursor-id="{{.LiveIngest}}" data-as-of="{{.LiveAsOf}}" data-caught="{{if .LiveCaught}}1{{else}}0{{end}}" data-idle="{{if .LiveIdle}}1{{else}}0{{end}}">
-<ul class="results">
+<ul class="results log-rows">
 {{range .Rows}}
-<li data-ingest-id="{{.IngestID}}" data-received="{{.ReceivedAt}}"{{if .TraceID}} data-trace-id="{{.TraceID}}"{{end}}>
-<time datetime="{{.EventTime}}">{{formatUTC .EventTime "2006-01-02 15:04:05"}} UTC</time>
-<span class="severity">{{.SeverityText}}</span>
+<li class="log-row" data-ingest-id="{{.IngestID}}" data-received="{{.ReceivedAt}}" data-severity="{{.SeverityNumber}}"{{if .TraceID}} data-trace-id="{{.TraceID}}"{{end}}>
+<time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "2006-01-02 15:04:05"}} UTC</time>
+<span class="severity {{sevClass .SeverityNumber}}">{{.SeverityText}}</span>
 <span class="source">{{srcLabel $.Sources .SourceID}}</span>
-{{if .TraceID}}<span class="trace-badge" title="{{.TraceID}}">trace:{{shortTrace .TraceID}}</span>{{end}}
 <span class="message">{{.Message}}</span>
+{{if .TraceID}}<span class="trace-badge" title="{{.TraceID}}">trace:{{shortTrace .TraceID}}</span>{{end}}
+<form class="live-detail-form" method="POST" action="/investigate/detail" hx-post="/investigate/detail" hx-target="#detail-region" hx-swap="outerHTML" hx-sync="this:drop">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="preset" value="15m">
+<input type="hidden" name="severity" value="1">
+<input type="hidden" name="id" value="{{.IngestID}}">
+<button type="submit" class="row-action" id="live-event-{{.IngestID}}-open">Open details</button>
+</form>
 </li>
 {{end}}
 </ul>

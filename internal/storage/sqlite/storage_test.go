@@ -167,3 +167,125 @@ func TestPersistence(t *testing.T) {
 		t.Fatal("reader write should fail")
 	}
 }
+
+func TestProgressBudgetCleanupOnClose(t *testing.T) {
+	baseID, basePtr := budgetTableSizes()
+	for i := 0; i < 5; i++ {
+		dir := filepath.Join(t.TempDir(), "state")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(filepath.Join(dir, "ledge.db"))
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		// Exercise reader pool so multiple connections install progress handlers.
+		if _, err := s.Watermark(context.Background()); err != nil {
+			s.Close()
+			t.Fatalf("watermark %d: %v", i, err)
+		}
+		duringID, duringPtr := budgetTableSizes()
+		if duringID <= baseID || duringPtr <= basePtr {
+			s.Close()
+			t.Fatalf("expected budget entries while open: during=(%d,%d) base=(%d,%d)", duringID, duringPtr, baseID, basePtr)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatalf("close %d: %v", i, err)
+		}
+		afterID, afterPtr := budgetTableSizes()
+		if afterID != baseID || afterPtr != basePtr {
+			t.Fatalf("budget table leaked after Close %d: got (%d,%d) want (%d,%d)", i, afterID, afterPtr, baseID, basePtr)
+		}
+	}
+}
+
+func TestSchedulerMaintenanceSlotReservation(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(filepath.Join(dir, "ledge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	blockerDone := make(chan error, 1)
+	go func() {
+		blockerDone <- s.submit(context.Background(), "blocker", 1, classIngest, func(context.Context) error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	<-started
+
+	// Fill all 60 ingest slots.
+	ingestDone := make(chan error, maxIngestJobs)
+	for i := 0; i < maxIngestJobs; i++ {
+		go func() {
+			ingestDone <- s.submit(context.Background(), "src_burst", 1, classIngest, func(context.Context) error { return nil })
+		}()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		jobs, _ := s.sched.stats()
+		if jobs >= maxIngestJobs {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatalf("expected %d queued ingest jobs, got %d", maxIngestJobs, jobs)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// 61st ingest job must be rejected (4 slots reserved for classMaint).
+	if err := s.submit(context.Background(), "src_burst", 1, classIngest, func(context.Context) error { return nil }); err != ErrBusy {
+		close(release)
+		t.Fatalf("61st ingest job: got %v want ErrBusy", err)
+	}
+
+	// All 4 reserved maintenance slots MUST still be admitted without blocking on ingest!
+	maintDone := make(chan error, maintReservedSlots)
+	for i := 0; i < maintReservedSlots; i++ {
+		go func() {
+			maintDone <- s.SubmitMaintenance(context.Background(), 1, func(context.Context) error { return nil })
+		}()
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		jobs, _ := s.sched.stats()
+		if jobs >= maxWriteJobs {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatalf("expected %d total queued jobs (60 ingest + 4 maint), got %d", maxWriteJobs, jobs)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// 65th job (5th maintenance job when full) must be rejected.
+	if err := s.SubmitMaintenance(context.Background(), 1, func(context.Context) error { return nil }); err != ErrBusy {
+		close(release)
+		t.Fatalf("65th job: got %v want ErrBusy", err)
+	}
+
+	close(release)
+	if err := <-blockerDone; err != nil {
+		t.Fatalf("blocker: %v", err)
+	}
+	for i := 0; i < maxIngestJobs; i++ {
+		if err := <-ingestDone; err != nil {
+			t.Fatalf("ingest %d: %v", i, err)
+		}
+	}
+	for i := 0; i < maintReservedSlots; i++ {
+		if err := <-maintDone; err != nil {
+			t.Fatalf("maint %d: %v", i, err)
+		}
+	}
+}

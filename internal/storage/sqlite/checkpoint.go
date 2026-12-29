@@ -13,10 +13,12 @@ import (
 const (
 	defaultCheckpointInterval  = 5 * time.Second
 	defaultBurstWriteThreshold = 16
+	defaultBurstCooldown       = time.Second
 	defaultWALSoftLimitBytes   = 64 << 20  // 64 MiB
 	defaultWALHardLimitBytes   = 256 << 20 // 256 MiB
 	defaultCheckpointLagLimit  = 30 * time.Second
 	defaultMaxReaderPause      = time.Second
+	defaultReaderPauseCooldown = time.Second
 	defaultMinFreeDiskPercent  = 20.0
 	defaultMinFreeDiskBytes    = 100 << 20 // 100 MiB
 )
@@ -34,10 +36,12 @@ type DiskStatFunc func(path string) (DiskStat, error)
 type CheckpointConfig struct {
 	Interval            time.Duration
 	BurstWriteThreshold int
+	BurstCooldown       time.Duration
 	WALSoftLimitBytes   int64
 	WALHardLimitBytes   int64
 	CheckpointLagLimit  time.Duration
 	MaxReaderPause      time.Duration
+	ReaderPauseCooldown time.Duration
 	MinFreeDiskPercent  float64
 	MinFreeDiskBytes    int64
 }
@@ -47,10 +51,12 @@ func DefaultCheckpointConfig() CheckpointConfig {
 	return CheckpointConfig{
 		Interval:            defaultCheckpointInterval,
 		BurstWriteThreshold: defaultBurstWriteThreshold,
+		BurstCooldown:       defaultBurstCooldown,
 		WALSoftLimitBytes:   defaultWALSoftLimitBytes,
 		WALHardLimitBytes:   defaultWALHardLimitBytes,
 		CheckpointLagLimit:  defaultCheckpointLagLimit,
 		MaxReaderPause:      defaultMaxReaderPause,
+		ReaderPauseCooldown: defaultReaderPauseCooldown,
 		MinFreeDiskPercent:  defaultMinFreeDiskPercent,
 		MinFreeDiskBytes:    defaultMinFreeDiskBytes,
 	}
@@ -75,7 +81,7 @@ type activeReader struct {
 	id        uint64
 	startedAt time.Time
 	deadline  time.Time
-	cancel    context.CancelFunc
+	cancel    context.CancelCauseFunc
 }
 
 // readerGate tracks active readers and allows brief (<=1s) admission pauses
@@ -95,13 +101,19 @@ func newReaderGate() *readerGate {
 	}
 }
 
+func (g *readerGate) activeCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.active)
+}
+
 func (g *readerGate) acquire(ctx context.Context) (context.Context, func(), error) {
 	for {
 		g.mu.Lock()
 		if !g.paused {
 			g.nextID++
 			id := g.nextID
-			rctx, cancel := context.WithCancel(ctx)
+			rctx, cancel := context.WithCancelCause(ctx)
 			now := time.Now()
 			dl, ok := ctx.Deadline()
 			if !ok {
@@ -117,7 +129,7 @@ func (g *readerGate) acquire(ctx context.Context) (context.Context, func(), erro
 			var once sync.Once
 			release := func() {
 				once.Do(func() {
-					cancel()
+					cancel(nil)
 					g.mu.Lock()
 					delete(g.active, id)
 					if len(g.active) == 0 && g.drainCh != nil {
@@ -167,7 +179,7 @@ func (g *readerGate) pause() func() {
 
 func (g *readerGate) cancelOverDeadline(now time.Time) int {
 	g.mu.Lock()
-	var toCancel []context.CancelFunc
+	var toCancel []context.CancelCauseFunc
 	for _, ar := range g.active {
 		if !now.Before(ar.deadline) {
 			toCancel = append(toCancel, ar.cancel)
@@ -175,7 +187,7 @@ func (g *readerGate) cancelOverDeadline(now time.Time) int {
 	}
 	g.mu.Unlock()
 	for _, c := range toCancel {
-		c()
+		c(context.DeadlineExceeded)
 	}
 	return len(toCancel)
 }
@@ -244,7 +256,10 @@ type checkpointState struct {
 	cfg                   CheckpointConfig
 	diskFn                DiskStatFunc
 	dirtySince            time.Time
+	writeGen              uint64
 	writesSinceCheckpoint int
+	lastBurstDispatchAt   time.Time
+	lastReaderPauseAt     time.Time
 	walBusy               bool
 	walLogFrames          int64
 	walCheckpointedFrames int64
@@ -296,17 +311,26 @@ func (s *Store) SetCheckpointConfig(cfg CheckpointConfig) {
 	if cfg.BurstWriteThreshold <= 0 {
 		cfg.BurstWriteThreshold = defaultBurstWriteThreshold
 	}
+	if cfg.BurstCooldown <= 0 {
+		cfg.BurstCooldown = defaultBurstCooldown
+	}
 	if cfg.WALSoftLimitBytes <= 0 {
 		cfg.WALSoftLimitBytes = defaultWALSoftLimitBytes
 	}
 	if cfg.WALHardLimitBytes <= 0 {
 		cfg.WALHardLimitBytes = defaultWALHardLimitBytes
 	}
+	if cfg.WALSoftLimitBytes > cfg.WALHardLimitBytes {
+		cfg.WALSoftLimitBytes = cfg.WALHardLimitBytes
+	}
 	if cfg.CheckpointLagLimit <= 0 {
 		cfg.CheckpointLagLimit = defaultCheckpointLagLimit
 	}
 	if cfg.MaxReaderPause <= 0 || cfg.MaxReaderPause > defaultMaxReaderPause {
 		cfg.MaxReaderPause = defaultMaxReaderPause
+	}
+	if cfg.ReaderPauseCooldown <= 0 {
+		cfg.ReaderPauseCooldown = defaultReaderPauseCooldown
 	}
 	if cfg.MinFreeDiskPercent < 0 {
 		cfg.MinFreeDiskPercent = defaultMinFreeDiskPercent
@@ -342,12 +366,25 @@ func (s *Store) noteWriteCommit() {
 		return
 	}
 	now := s.now().UTC()
+	realNow := time.Now()
 	s.ckpt.mu.Lock()
 	if s.ckpt.dirtySince.IsZero() {
 		s.ckpt.dirtySince = now
 	}
+	s.ckpt.writeGen++
 	s.ckpt.writesSinceCheckpoint++
-	trigger := s.ckpt.writesSinceCheckpoint >= s.ckpt.cfg.BurstWriteThreshold
+	trigger := false
+	if s.ckpt.writesSinceCheckpoint >= s.ckpt.cfg.BurstWriteThreshold {
+		cooldown := s.ckpt.cfg.BurstCooldown
+		if cooldown <= 0 {
+			cooldown = defaultBurstCooldown
+		}
+		if s.ckpt.lastBurstDispatchAt.IsZero() || realNow.Sub(s.ckpt.lastBurstDispatchAt) >= cooldown {
+			s.ckpt.writesSinceCheckpoint = 0
+			s.ckpt.lastBurstDispatchAt = realNow
+			trigger = true
+		}
+	}
 	burstCh := s.ckpt.burstCh
 	s.ckpt.mu.Unlock()
 
@@ -448,8 +485,22 @@ func (s *Store) CheckpointOnce(ctx context.Context) (CheckpointResult, error) {
 	var busy int
 	var logFrames, checkpointedFrames int64
 	var ckptErr error
+	var genBefore uint64
 
-	if pressure {
+	realNow := time.Now()
+	s.ckpt.mu.Lock()
+	genBefore = s.ckpt.writeGen
+	pauseCooldown := cfg.ReaderPauseCooldown
+	if pauseCooldown <= 0 {
+		pauseCooldown = defaultReaderPauseCooldown
+	}
+	canPause := pressure && (s.ckpt.lastReaderPauseAt.IsZero() || realNow.Sub(s.ckpt.lastReaderPauseAt) >= pauseCooldown)
+	if canPause {
+		s.ckpt.readerPauseCount++
+	}
+	s.ckpt.mu.Unlock()
+
+	if canPause {
 		maxPause := cfg.MaxReaderPause
 		if maxPause <= 0 || maxPause > defaultMaxReaderPause {
 			maxPause = defaultMaxReaderPause
@@ -457,33 +508,45 @@ func (s *Store) CheckpointOnce(ctx context.Context) (CheckpointResult, error) {
 		res.ReaderPaused = true
 		pauseStart := time.Now()
 
-		s.ckpt.mu.Lock()
-		s.ckpt.readerPauseCount++
-		s.ckpt.mu.Unlock()
+		func() {
+			unpause := s.readers.pause()
+			defer func() {
+				unpause()
+				doneAt := time.Now()
+				res.ReaderPauseMs = doneAt.Sub(pauseStart).Milliseconds()
+				s.ckpt.mu.Lock()
+				s.ckpt.lastReaderPauseAt = doneAt
+				s.ckpt.mu.Unlock()
+			}()
 
-		unpause := s.readers.pause()
-		drainWait := maxPause / 2
-		if drainWait > 400*time.Millisecond {
-			drainWait = 400 * time.Millisecond
-		}
-		drained := s.readers.waitDrain(ctx, drainWait)
-		mode := "PASSIVE"
-		if drained {
-			mode = "TRUNCATE"
-		}
-		res.Mode = mode
+			drainWait := maxPause / 2
+			if drainWait > 400*time.Millisecond {
+				drainWait = 400 * time.Millisecond
+			}
+			drained := s.readers.waitDrain(ctx, drainWait)
+			mode := "PASSIVE"
+			if drained {
+				mode = "TRUNCATE"
+			}
+			res.Mode = mode
 
-		pauseDeadline := pauseStart.Add(maxPause)
-		rem := time.Until(pauseDeadline)
-		if rem > 0 {
-			ckptCtx, cancel := context.WithTimeout(ctx, rem)
-			busy, logFrames, checkpointedFrames, ckptErr = s.execCheckpoint(ckptCtx, mode)
-			cancel()
-		} else {
-			ckptErr = context.DeadlineExceeded
-		}
-		unpause()
-		res.ReaderPauseMs = time.Since(pauseStart).Milliseconds()
+			s.ckpt.mu.Lock()
+			genBefore = s.ckpt.writeGen
+			s.ckpt.mu.Unlock()
+
+			pauseDeadline := pauseStart.Add(maxPause)
+			rem := time.Until(pauseDeadline)
+			if rem > 0 {
+				ckptCtx, cancel := context.WithTimeout(ctx, rem)
+				busy, logFrames, checkpointedFrames, ckptErr = s.execCheckpoint(ckptCtx, mode)
+				cancel()
+			} else {
+				ckptErr = context.DeadlineExceeded
+			}
+		}()
+	} else if pressure && s.readers.activeCount() == 0 {
+		res.Mode = "TRUNCATE"
+		busy, logFrames, checkpointedFrames, ckptErr = s.execCheckpoint(ctx, "TRUNCATE")
 	} else {
 		busy, logFrames, checkpointedFrames, ckptErr = s.execCheckpoint(ctx, "PASSIVE")
 	}
@@ -520,8 +583,12 @@ func (s *Store) CheckpointOnce(ctx context.Context) (CheckpointResult, error) {
 	s.ckpt.lastCheckpointOK = ok
 	if ok {
 		s.ckpt.lastCheckpointAt = now
-		s.ckpt.dirtySince = time.Time{}
-		s.ckpt.writesSinceCheckpoint = 0
+		if s.ckpt.writeGen == genBefore {
+			s.ckpt.dirtySince = time.Time{}
+			s.ckpt.writesSinceCheckpoint = 0
+		} else {
+			s.ckpt.dirtySince = now
+		}
 	} else if s.ckpt.dirtySince.IsZero() && (logFrames > checkpointedFrames || res.WALBytesAfter > 0) {
 		s.ckpt.dirtySince = now
 	}

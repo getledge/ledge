@@ -1,6 +1,7 @@
 package sqlite
 
 /*
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct sqlite3 sqlite3;
@@ -12,12 +13,19 @@ extern int ledgeProgressCallback(void *p);
 static void ledgeSetProgress(sqlite3 *db, int n, uintptr_t handle) {
 	sqlite3_progress_handler(db, n, ledgeProgressCallback, (void *)handle);
 }
+
+static void ledgeClearProgress(sqlite3 *db) {
+	sqlite3_progress_handler(db, 0, NULL, NULL);
+}
 */
 import "C"
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"unsafe"
 
@@ -101,6 +109,134 @@ func storeBudget(p *atomic.Pointer[budgetTable], key uintptr, b *progressBudget)
 	}
 }
 
+func deleteBudget(p *atomic.Pointer[budgetTable], key uintptr, expected *progressBudget) {
+	for {
+		old := p.Load()
+		if old == nil {
+			return
+		}
+		cur, ok := old.m[key]
+		if !ok || (expected != nil && cur != expected) {
+			return
+		}
+		next := make(map[uintptr]*progressBudget, len(old.m)-1)
+		for k, v := range old.m {
+			if k != key {
+				next[k] = v
+			}
+		}
+		if p.CompareAndSwap(old, &budgetTable{m: next}) {
+			return
+		}
+	}
+}
+
+func budgetTableSizes() (byID, byPtr int) {
+	return len(loadTable(&budgetByID)), len(loadTable(&budgetByPtr))
+}
+
+type progressEntry struct {
+	id     uintptr
+	ptr    uintptr
+	conn   *sqlite3.SQLiteConn
+	budget *progressBudget
+}
+
+// progressTracker records every SQLite connection opened for a Store so
+// Store.Close can disarm progress handlers and purge budgetByID / budgetByPtr.
+type progressTracker struct {
+	mu      sync.Mutex
+	entries []progressEntry
+}
+
+func newProgressTracker() *progressTracker {
+	return &progressTracker{}
+}
+
+type progressConnector struct {
+	dsn    string
+	driver *sqlite3.SQLiteDriver
+}
+
+func (c *progressConnector) Connect(_ context.Context) (driver.Conn, error) {
+	return c.driver.Open(c.dsn)
+}
+
+func (c *progressConnector) Driver() driver.Driver {
+	return c.driver
+}
+
+func (t *progressTracker) connector(dsn string) driver.Connector {
+	return &progressConnector{
+		dsn: dsn,
+		driver: &sqlite3.SQLiteDriver{
+			ConnectHook: t.install,
+		},
+	}
+}
+
+func (t *progressTracker) install(c *sqlite3.SQLiteConn) error {
+	id, ptr, b, err := installProgressEntry(c)
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	// Prune any previously closed connections whose underlying C handle is nil.
+	kept := t.entries[:0]
+	var stale []progressEntry
+	for _, e := range t.entries {
+		if sqliteDBPtr(e.conn) == nil {
+			stale = append(stale, e)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	t.entries = append(kept, progressEntry{
+		id:     id,
+		ptr:    ptr,
+		conn:   c,
+		budget: b,
+	})
+	t.mu.Unlock()
+
+	for _, e := range stale {
+		e.budget.disarm()
+		deleteBudget(&budgetByID, e.id, e.budget)
+		deleteBudget(&budgetByPtr, e.ptr, e.budget)
+	}
+	return nil
+}
+
+// disarmAll disarms SQLite progress handlers on still-open connections before
+// sql.DB.Close frees their underlying sqlite3* handles.
+func (t *progressTracker) disarmAll() {
+	t.mu.Lock()
+	entries := append([]progressEntry(nil), t.entries...)
+	t.mu.Unlock()
+
+	for _, e := range entries {
+		e.budget.disarm()
+		if curPtr := sqliteDBPtr(e.conn); curPtr != nil && uintptr(curPtr) == e.ptr {
+			C.ledgeClearProgress((*C.sqlite3)(curPtr))
+		}
+	}
+}
+
+// purgeAll deletes every tracked connection's entries from budgetByID and
+// budgetByPtr after sql.DB.Close has finished closing all connections.
+func (t *progressTracker) purgeAll() {
+	t.mu.Lock()
+	entries := t.entries
+	t.entries = nil
+	t.mu.Unlock()
+
+	for _, e := range entries {
+		e.budget.disarm()
+		deleteBudget(&budgetByID, e.id, e.budget)
+		deleteBudget(&budgetByPtr, e.ptr, e.budget)
+	}
+}
+
 //export ledgeProgressCallback
 func ledgeProgressCallback(p unsafe.Pointer) C.int {
 	id := uintptr(p)
@@ -121,17 +257,22 @@ func ledgeProgressCallback(p unsafe.Pointer) C.int {
 	return 0
 }
 
-func installProgress(c *sqlite3.SQLiteConn) error {
+func installProgressEntry(c *sqlite3.SQLiteConn) (uintptr, uintptr, *progressBudget, error) {
 	ptr := sqliteDBPtr(c)
 	if ptr == nil {
-		return ErrOpen
+		return 0, 0, nil, ErrOpen
 	}
 	id := uintptr(budgetSeq.Add(1))
 	b := &progressBudget{}
 	storeBudget(&budgetByID, id, b)
 	storeBudget(&budgetByPtr, uintptr(ptr), b)
 	C.ledgeSetProgress((*C.sqlite3)(ptr), C.int(vmStepInterval), C.uintptr_t(id))
-	return nil
+	return id, uintptr(ptr), b, nil
+}
+
+func installProgress(c *sqlite3.SQLiteConn) error {
+	_, _, _, err := installProgressEntry(c)
+	return err
 }
 
 // sqliteDBPtr reads the driver's unexported db field. If a future

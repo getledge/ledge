@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 
@@ -35,21 +36,24 @@ func (s *Store) ListSources(ctx context.Context, workspace string) ([]Source, er
 	if workspace == "" {
 		return nil, ErrStorage
 	}
-	rows, err := s.reader.QueryContext(ctx, `SELECT source_id, service, environment FROM sources WHERE workspace_id = ? ORDER BY source_id`, workspace)
-	if err != nil {
-		return nil, ErrStorage
-	}
-	defer rows.Close()
 	var out []Source
-	for rows.Next() {
-		var src Source
-		if err := rows.Scan(&src.ID, &src.Service, &src.Environment); err != nil {
-			return nil, ErrStorage
+	err := s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
+		rows, err := conn.QueryContext(ctx, `SELECT source_id, service, environment FROM sources WHERE workspace_id = ? ORDER BY source_id`, workspace)
+		if err != nil {
+			return err
 		}
-		out = append(out, src)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, ErrStorage
+		defer rows.Close()
+		for rows.Next() {
+			var src Source
+			if err := rows.Scan(&src.ID, &src.Service, &src.Environment); err != nil {
+				return err
+			}
+			out = append(out, src)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -58,34 +62,37 @@ func (s *Store) ListViews(ctx context.Context, workspace string) ([]SavedView, e
 	if workspace == "" {
 		return nil, ErrStorage
 	}
-	rows, err := s.reader.QueryContext(ctx, `SELECT name, preset, min_severity, sources, terms, predicates
-		FROM saved_views WHERE workspace_id = ? ORDER BY name`, workspace)
-	if err != nil {
-		return nil, ErrStorage
-	}
-	defer rows.Close()
 	var out []SavedView
-	for rows.Next() {
-		var v SavedView
-		var sources, terms, preds string
-		if err := rows.Scan(&v.Name, &v.Preset, &v.MinSeverity, &sources, &terms, &preds); err != nil {
-			return nil, ErrStorage
+	err := s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
+		rows, err := conn.QueryContext(ctx, `SELECT name, preset, min_severity, sources, terms, predicates
+			FROM saved_views WHERE workspace_id = ? ORDER BY name`, workspace)
+		if err != nil {
+			return err
 		}
-		if err := json.Unmarshal([]byte(sources), &v.Sources); err != nil {
-			return nil, ErrStorage
-		}
-		if err := json.Unmarshal([]byte(terms), &v.Terms); err != nil {
-			return nil, ErrStorage
-		}
-		if preds != "" && preds != "null" {
-			if err := json.Unmarshal([]byte(preds), &v.Predicates); err != nil {
-				return nil, ErrStorage
+		defer rows.Close()
+		for rows.Next() {
+			var v SavedView
+			var sources, terms, preds string
+			if err := rows.Scan(&v.Name, &v.Preset, &v.MinSeverity, &sources, &terms, &preds); err != nil {
+				return err
 			}
+			if err := json.Unmarshal([]byte(sources), &v.Sources); err != nil {
+				return ErrStorage
+			}
+			if err := json.Unmarshal([]byte(terms), &v.Terms); err != nil {
+				return ErrStorage
+			}
+			if preds != "" && preds != "null" {
+				if err := json.Unmarshal([]byte(preds), &v.Predicates); err != nil {
+					return ErrStorage
+				}
+			}
+			out = append(out, v)
 		}
-		out = append(out, v)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, ErrStorage
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

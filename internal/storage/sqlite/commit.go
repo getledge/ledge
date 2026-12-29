@@ -204,13 +204,14 @@ func (s *Store) SetClock(now func() time.Time) {
 
 // Watermark reads the persisted commit watermark. It is not an in-memory counter.
 func (s *Store) Watermark(ctx context.Context) (int64, error) {
-	var v string
-	if err := s.reader.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='watermark'`).Scan(&v); err != nil {
-		return 0, ErrStorage
-	}
 	var id int64
-	if _, err := fmt.Sscan(v, &id); err != nil || id < 0 {
-		return 0, ErrStorage
+	err := s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
+		var err error
+		id, err = scanWatermark(ctx, conn)
+		return err
+	})
+	if err != nil {
+		return 0, err
 	}
 	return id, nil
 }

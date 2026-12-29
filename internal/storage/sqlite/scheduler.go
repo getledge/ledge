@@ -7,20 +7,23 @@ import (
 )
 
 const (
-	maxWriteJobs  = 64
-	maxWriteBytes = 16 << 20
-	maxPerSource  = 32
-	admitWait     = 100 * time.Millisecond
+	maxWriteJobs       = 64
+	maintReservedSlots = 4
+	maxIngestJobs      = maxWriteJobs - maintReservedSlots
+	maxWriteBytes      = 16 << 20
+	maxPerSource       = 32
+	admitWait          = 100 * time.Millisecond
 
 	classIngest = 0
 	classMaint  = 1
 )
 
 // writeSched is the single writer. Handlers never start their own transactions.
-// The queue admits at most 64 jobs and 16MiB of payload, and only waits
-// admitWait for a slot. A source that already holds maxPerSource jobs is not
-// admitted while another source is queued. A pending maintenance job runs
-// after at most 10 ingest jobs.
+// The queue admits at most 64 jobs (with 4 slots reserved for maintenance, so
+// ingest bursts max at 60 jobs) and 16MiB of payload, and only waits admitWait
+// for a slot. A source that already holds maxPerSource jobs is not admitted
+// while another source is queued. A pending maintenance job runs after at most
+// 10 ingest jobs.
 type writeSched struct {
 	mu          sync.Mutex
 	cond        *sync.Cond
@@ -93,6 +96,7 @@ func (s *Store) writerLoop() {
 		} else {
 			job.err = job.fn(job.ctx)
 		}
+		job.fn = nil
 		close(job.done)
 	}
 }
@@ -112,22 +116,29 @@ func (s *Store) submit(ctx context.Context, source string, nbytes, class int, fn
 		fn:     fn,
 		done:   make(chan struct{}),
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, admitWait)
-	defer cancel()
-	go func() {
-		<-waitCtx.Done()
-		s.sched.mu.Lock()
-		s.sched.cond.Broadcast()
-		s.sched.mu.Unlock()
-	}()
 
 	s.sched.mu.Lock()
+	var (
+		deadlineReached bool
+		timer           *time.Timer
+		stopCtxWatch    func() bool
+	)
+	stopWaiters := func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		if stopCtxWatch != nil {
+			stopCtxWatch()
+		}
+	}
 	for {
 		if s.sched.closed {
+			stopWaiters()
 			s.sched.mu.Unlock()
 			return ErrStorage
 		}
 		if s.sched.canAdmitLocked(job) {
+			stopWaiters()
 			s.sched.enqueueLocked(job)
 			s.sched.cond.Broadcast()
 			s.sched.mu.Unlock()
@@ -143,12 +154,26 @@ func (s *Store) submit(ctx context.Context, source string, nbytes, class int, fn
 				return ctx.Err()
 			}
 		}
-		if waitCtx.Err() != nil {
+		if deadlineReached || ctx.Err() != nil {
+			stopWaiters()
 			s.sched.mu.Unlock()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return ErrBusy
+		}
+		if timer == nil {
+			timer = time.AfterFunc(admitWait, func() {
+				s.sched.mu.Lock()
+				deadlineReached = true
+				s.sched.cond.Broadcast()
+				s.sched.mu.Unlock()
+			})
+			stopCtxWatch = context.AfterFunc(ctx, func() {
+				s.sched.mu.Lock()
+				s.sched.cond.Broadcast()
+				s.sched.mu.Unlock()
+			})
 		}
 		s.sched.cond.Wait()
 	}
@@ -162,6 +187,11 @@ func (sc *writeSched) canAdmitLocked(job *writeJob) bool {
 		return false
 	}
 	if job.class == classIngest {
+		// Reserve maintReservedSlots for classMaint so ingest bursts max at 60 jobs
+		// and cannot starve revocations, sessions, retention, or checkpoints.
+		if sc.queued-len(sc.maint) >= maxIngestJobs {
+			return false
+		}
 		others := 0
 		for src, n := range sc.perSource {
 			if src != job.source {
@@ -192,7 +222,11 @@ func (sc *writeSched) enqueueLocked(job *writeJob) {
 func (sc *writeSched) popLocked() *writeJob {
 	if len(sc.maint) > 0 && (sc.sinceMaint >= 10 || !sc.hasIngestLocked()) {
 		job := sc.maint[0]
+		sc.maint[0] = nil
 		sc.maint = sc.maint[1:]
+		if len(sc.maint) == 0 {
+			sc.maint = nil
+		}
 		sc.sinceMaint = 0
 		sc.accountPop(job)
 		return job
@@ -226,10 +260,13 @@ func (sc *writeSched) popIngestLocked() *writeJob {
 			continue
 		}
 		job := q[0]
+		q[0] = nil
 		q = q[1:]
 		if len(q) == 0 {
 			delete(sc.ingest, src)
-			sc.rr = append(sc.rr[:idx], sc.rr[idx+1:]...)
+			copy(sc.rr[idx:], sc.rr[idx+1:])
+			sc.rr[len(sc.rr)-1] = ""
+			sc.rr = sc.rr[:len(sc.rr)-1]
 			if len(sc.rr) == 0 {
 				sc.rrPos = 0
 			} else {

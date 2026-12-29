@@ -96,7 +96,7 @@ func (s *Store) ReadPage(ctx context.Context, scope model.Scope, q model.Query) 
 	var key []byte
 	var issued cursorBody
 	err = s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, budget *progressBudget) error {
-		macHex, epoch, err := loadCursorMeta(ctx, conn)
+		macHex, prevMACHex, epoch, err := loadCursorMeta(ctx, conn)
 		if err != nil {
 			return err
 		}
@@ -104,7 +104,14 @@ func (s *Store) ReadPage(ctx context.Context, scope model.Scope, q model.Query) 
 		if err != nil {
 			return err
 		}
-		ks, err := s.keysetFor(ctx, conn, scope, q, epoch, key)
+		var prevKey []byte
+		if prevMACHex != "" {
+			prevKey, err = decodeMAC(prevMACHex)
+			if err != nil {
+				return err
+			}
+		}
+		ks, err := s.keysetFor(ctx, conn, scope, q, epoch, key, prevKey)
 		if err != nil {
 			return err
 		}
@@ -223,7 +230,7 @@ func (s *Store) ReaderInUse() int {
 	return s.reader.Stats().InUse
 }
 
-func (s *Store) keysetFor(ctx context.Context, conn *sql.Conn, scope model.Scope, q model.Query, epoch string, key []byte) (keyset, error) {
+func (s *Store) keysetFor(ctx context.Context, conn *sql.Conn, scope model.Scope, q model.Query, epoch string, key, prevKey []byte) (keyset, error) {
 	if q.Cursor == "" {
 		wm, err := scanWatermark(ctx, conn)
 		if err != nil {
@@ -233,6 +240,17 @@ func (s *Store) keysetFor(ctx context.Context, conn *sql.Conn, scope model.Scope
 	}
 	body, err := openCursor(key, q.Cursor)
 	if err != nil {
+		// Pre-restore cursors signed with prev_cursor_mac are never accepted for
+		// pagination (even if their epoch string matches), but are classified as
+		// ErrCursorExpired (410) while still enforcing workspace scope.
+		if len(prevKey) > 0 {
+			if prevBody, perr := openCursor(prevKey, q.Cursor); perr == nil {
+				if prevBody.WS != scope.WorkspaceID {
+					return keyset{}, ErrCursorScope
+				}
+				return keyset{}, ErrCursorExpired
+			}
+		}
 		return keyset{}, err
 	}
 	if body.WS != scope.WorkspaceID {
@@ -351,12 +369,12 @@ func mapReadErr(ctx context.Context, err error) error {
 		return nil
 	}
 	if errors.Is(err, ErrCursorExpired) || errors.Is(err, ErrCursorInvalid) || errors.Is(err, ErrCursorScope) ||
-		errors.Is(err, ErrTooBroad) || errors.Is(err, ErrStorage) || errors.Is(err, ErrUnauthorized) ||
-		errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) ||
+		errors.Is(err, ErrTooBroad) || errors.Is(err, ErrQueryTimeout) || errors.Is(err, ErrStorage) ||
+		errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) ||
 		errors.Is(err, model.ErrValidation) || errors.Is(err, model.ErrUnsupportedPath) {
 		return err
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 		return ErrQueryTimeout
 	}
 	if errors.Is(err, context.Canceled) {
@@ -364,7 +382,7 @@ func mapReadErr(ctx context.Context, err error) error {
 	}
 	var se sqlite3.Error
 	if errors.As(err, &se) && se.Code == sqlite3.ErrInterrupt {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			return ErrQueryTimeout
 		}
 		if ctx.Err() != nil {
@@ -374,18 +392,21 @@ func mapReadErr(ctx context.Context, err error) error {
 	return ErrStorage
 }
 
-func loadCursorMeta(ctx context.Context, conn *sql.Conn) (string, string, error) {
-	var mac, epoch string
+func loadCursorMeta(ctx context.Context, conn *sql.Conn) (string, string, string, error) {
+	var mac, prevMAC, epoch string
 	if err := conn.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='cursor_mac'`).Scan(&mac); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if err := conn.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='cursor_epoch'`).Scan(&epoch); err != nil {
-		return "", "", err
+		return "", "", "", err
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='prev_cursor_mac'`).Scan(&prevMAC); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", err
 	}
 	if mac == "" || epoch == "" {
-		return "", "", ErrStorage
+		return "", "", "", ErrStorage
 	}
-	return mac, epoch, nil
+	return mac, prevMAC, epoch, nil
 }
 
 // FiltersFromCursor reads the filters bound into a signed cursor. Pagination
@@ -397,7 +418,7 @@ func (s *Store) FiltersFromCursor(ctx context.Context, scope model.Scope, token 
 		return q, ErrCursorInvalid
 	}
 	err := s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, budget *progressBudget) error {
-		macHex, _, err := loadCursorMeta(ctx, conn)
+		macHex, prevMACHex, _, err := loadCursorMeta(ctx, conn)
 		if err != nil {
 			return err
 		}
@@ -406,6 +427,13 @@ func (s *Store) FiltersFromCursor(ctx context.Context, scope model.Scope, token 
 			return err
 		}
 		body, err := openCursor(key, token)
+		if err != nil && prevMACHex != "" {
+			if prevKey, derr := decodeMAC(prevMACHex); derr == nil {
+				if prevBody, perr := openCursor(prevKey, token); perr == nil {
+					body, err = prevBody, nil
+				}
+			}
+		}
 		if err != nil {
 			return err
 		}

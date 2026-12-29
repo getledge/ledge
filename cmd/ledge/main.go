@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/scott/ledge/internal/cli"
 	"github.com/scott/ledge/internal/server"
 	"github.com/scott/ledge/internal/storage/sqlite"
 )
@@ -79,34 +80,63 @@ func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err err
 	return isLoopback, useTLS, nil
 }
 
+func isHeadlessCLISubcommand(cmd string) bool {
+	switch cmd {
+	case "query", "tail", "detail", "sources", "views", "diagnostics":
+		return true
+	default:
+		return false
+	}
+}
+
+func dispatchSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) (handled bool, exitCode int) {
+	if len(args) == 0 {
+		return false, 0
+	}
+	switch args[0] {
+	case "version", "-version", "--version":
+		if err := runVersionCLI(stdout); err != nil {
+			slog.Error("version probe failed", "err", err.Error())
+			return true, 1
+		}
+		return true, 0
+	case "backup":
+		if err := runBackupCLI(args[1:], stdout); err != nil {
+			slog.Error("backup failed", "err", err.Error())
+			return true, 1
+		}
+		return true, 0
+	case "restore":
+		if err := runRestoreCLI(args[1:], stdout); err != nil {
+			slog.Error("restore failed", "err", err.Error())
+			return true, 1
+		}
+		return true, 0
+	case "serve":
+		return false, 0
+	default:
+		if isHeadlessCLISubcommand(args[0]) {
+			return true, cli.Run(ctx, args, stdout, stderr)
+		}
+		return false, 0
+	}
+}
+
 func main() {
 	syscall.Umask(0o077)
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "version", "-version", "--version":
-			if err := runVersionCLI(os.Stdout); err != nil {
-				slog.Error("version probe failed", "err", err.Error())
-				os.Exit(1)
-			}
-			return
-		case "backup":
-			if err := runBackupCLI(os.Args[2:], os.Stdout); err != nil {
-				slog.Error("backup failed", "err", err.Error())
-				os.Exit(1)
-			}
-			return
-		case "restore":
-			if err := runRestoreCLI(os.Args[2:], os.Stdout); err != nil {
-				slog.Error("restore failed", "err", err.Error())
-				os.Exit(1)
-			}
-			return
-		case "serve":
-			runServe(os.Args[2:])
-			return
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if handled, code := dispatchSubcommand(ctx, os.Args[1:], os.Stdout, os.Stderr); handled {
+		if code != 0 {
+			os.Exit(code)
 		}
+		return
 	}
-	runServe(os.Args[1:])
+	serveArgs := os.Args[1:]
+	if len(serveArgs) > 0 && serveArgs[0] == "serve" {
+		serveArgs = serveArgs[1:]
+	}
+	runServe(serveArgs)
 }
 
 func runBackupCLI(args []string, stdout io.Writer) error {
@@ -211,10 +241,10 @@ func runRestoreCLI(args []string, stdout io.Writer) error {
 	return enc.Encode(rep)
 }
 
-func runServe(args []string) {
+func parseServeFlags(args []string, errHandling flag.ErrorHandling) (cliConfig, bool, error) {
 	var cfg cliConfig
 	var showVersion bool
-	fs := flag.NewFlagSet("ledge", flag.ExitOnError)
+	fs := flag.NewFlagSet("ledge", errHandling)
 	fs.BoolVar(&showVersion, "version", false, "print build and SQLite runtime version JSON and exit")
 	fs.StringVar(&cfg.stateDir, "state", "", "absolute private 0700 state directory outside repo")
 	fs.StringVar(&cfg.listen, "listen", "127.0.0.1:8787", "listen address (non-loopback requires TLS + OIDC)")
@@ -235,7 +265,14 @@ func runServe(args []string) {
 	fs.DurationVar(&cfg.checkpointInterval, "checkpoint-interval", 5*time.Second, "background checkpoint worker interval")
 	fs.Int64Var(&cfg.diskReserveBytes, "disk-reserve-bytes", 100<<20, "minimum free disk bytes before disk guard rejects ingest")
 	fs.Float64Var(&cfg.diskReservePercent, "disk-reserve-percent", 20.0, "minimum free disk percentage before disk guard rejects ingest")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return cliConfig{}, false, err
+	}
+	return cfg, showVersion, nil
+}
+
+func runServe(args []string) {
+	cfg, showVersion, _ := parseServeFlags(args, flag.ExitOnError)
 	if showVersion {
 		if err := runVersionCLI(os.Stdout); err != nil {
 			fatal("version probe")

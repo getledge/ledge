@@ -2,11 +2,14 @@ package emitter
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -42,8 +45,11 @@ const (
 // else defaults to the provisional limits above. Values must come from operator
 // configuration outside version control.
 type Config struct {
-	// Endpoint is a loopback http URL with an explicit port and either
-	// SkeletonPath or NativePath, e.g. http://127.0.0.1:<PORT>/api/v1/batches.
+	// Endpoint is either a loopback http URL with an explicit port and
+	// SkeletonPath or NativePath (e.g. http://127.0.0.1:<PORT>/api/v1/batches),
+	// or an https URL with a valid non-empty host (DNS hostname or IP literal,
+	// optional port defaulting to 443) and NativePath
+	// (e.g. https://<PUBLIC_HOST>/api/v1/batches).
 	Endpoint string
 	// Token is the write-only source token sent as a Bearer credential. It is
 	// also scrubbed from every message and string attribute.
@@ -52,6 +58,10 @@ type Config struct {
 	Secrets []string
 	// Level is the minimum enabled level; nil means slog.LevelInfo.
 	Level slog.Leveler
+	// TLSConfig, if set, customizes TLS for https endpoints (for example, a
+	// private CA pool). It is cloned before use and always enforces
+	// MinVersion >= tls.VersionTLS12.
+	TLSConfig *tls.Config
 	// OnDiagnostic, if set, receives payload-free loss/rejection notices. It is
 	// never invoked recursively; calls that would nest are only counted.
 	// It must not block.
@@ -134,12 +144,24 @@ func newHandler(cfg Config, clk clock, tune tuning) (*Handler, error) {
 		batchEvents = 1
 	}
 
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cfg.TLSConfig != nil {
+		if cfg.TLSConfig.MaxVersion != 0 && cfg.TLSConfig.MaxVersion < tls.VersionTLS12 {
+			return nil, errors.New("tls max version below TLS 1.2")
+		}
+		tlsCfg = cfg.TLSConfig.Clone()
+		if tlsCfg.MinVersion < tls.VersionTLS12 {
+			tlsCfg.MinVersion = tls.VersionTLS12
+		}
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &state{
 		client: &http.Client{
 			Transport: &http.Transport{
 				Proxy:               nil,
 				MaxIdleConnsPerHost: MaxInFlight,
+				TLSClientConfig:     tlsCfg,
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
@@ -174,29 +196,97 @@ func newHandler(cfg Config, clk clock, tune tuning) (*Handler, error) {
 }
 
 func validateEndpoint(endpoint string) (native bool, err error) {
+	if strings.Contains(endpoint, "#") {
+		return false, errors.New("invalid endpoint")
+	}
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return false, errors.New("invalid endpoint")
 	}
-	if u.Scheme != "http" || u.RawQuery != "" || u.Fragment != "" || u.User != nil || u.Opaque != "" {
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil || u.Opaque != "" {
 		return false, errors.New("invalid endpoint")
 	}
-	switch u.Path {
-	case SkeletonPath:
-	case NativePath:
-		native = true
-	default:
+	if strings.HasSuffix(u.Host, ":") {
 		return false, errors.New("invalid endpoint")
 	}
 	host := u.Hostname()
 	if host == "" {
 		return false, errors.New("missing host")
 	}
-	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-		return false, errors.New("host must be loopback")
+	port := u.Port()
+	if port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return false, errors.New("invalid port")
+		}
 	}
-	if u.Port() == "" {
-		return false, errors.New("explicit port required")
+	switch u.Scheme {
+	case "http":
+		switch u.Path {
+		case SkeletonPath:
+		case NativePath:
+			native = true
+		default:
+			return false, errors.New("invalid endpoint")
+		}
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			return false, errors.New("host must be loopback")
+		}
+		if port == "" {
+			return false, errors.New("explicit port required")
+		}
+		return native, nil
+	case "https":
+		if u.Path != NativePath {
+			return false, errors.New("invalid endpoint")
+		}
+		if !isValidHost(host) {
+			return false, errors.New("invalid host")
+		}
+		return true, nil
+	default:
+		return false, errors.New("invalid endpoint")
 	}
-	return native, nil
+}
+
+func isValidHost(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return true
+	}
+	return isValidHostname(host)
+}
+
+func isValidHostname(host string) bool {
+	h := strings.TrimSuffix(host, ".")
+	if len(h) == 0 || len(h) > 253 {
+		return false
+	}
+	labels := strings.Split(h, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if !isAlphaNum(label[0]) || !isAlphaNum(label[len(label)-1]) {
+			return false
+		}
+		for i := 1; i < len(label)-1; i++ {
+			c := label[i]
+			if !isAlphaNum(c) && c != '-' {
+				return false
+			}
+		}
+	}
+	last := labels[len(labels)-1]
+	hasLetter := false
+	for i := 0; i < len(last); i++ {
+		if (last[i] >= 'a' && last[i] <= 'z') || (last[i] >= 'A' && last[i] <= 'Z') {
+			hasLetter = true
+			break
+		}
+	}
+	return hasLetter
+}
+
+func isAlphaNum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }

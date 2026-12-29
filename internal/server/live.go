@@ -498,10 +498,9 @@ func validLiveGen(g string) bool {
 }
 
 func (s *Server) liveAuth(w http.ResponseWriter, r *http.Request) (sqlite.Session, bool) {
-	sess, ok := s.readSession(r)
-	if !ok {
-		s.diag.authDenied.Add(1)
-		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
+	sess, err := s.readSession(r)
+	if err != nil {
+		s.writeSessionErr(w, r, err)
 		return sqlite.Session{}, false
 	}
 	if r.Method != http.MethodPost {

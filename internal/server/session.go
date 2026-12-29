@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"time"
 
@@ -16,22 +17,53 @@ import (
 const sessionCookie = "hl_session"
 const sessionTTL = 15 * time.Minute
 
-func (s *Server) readSession(r *http.Request) (sqlite.Session, bool) {
+func (s *Server) readSession(r *http.Request) (sqlite.Session, error) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c == nil {
-		return sqlite.Session{}, false
+		return sqlite.Session{}, sqlite.ErrUnauthorized
 	}
 	if len(c.Value) != 64 {
-		return sqlite.Session{}, false
+		return sqlite.Session{}, sqlite.ErrUnauthorized
 	}
 	if _, err := hex.DecodeString(c.Value); err != nil {
-		return sqlite.Session{}, false
+		return sqlite.Session{}, sqlite.ErrUnauthorized
 	}
 	sess, err := s.store.GetSession(r.Context(), sha256Hex(c.Value))
 	if err != nil {
-		return sqlite.Session{}, false
+		return sqlite.Session{}, err
 	}
-	return sess, true
+	return sess, nil
+}
+
+func (s *Server) writeSessionErr(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, sqlite.ErrUnauthorized):
+		s.diag.authDenied.Add(1)
+		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
+	case errors.Is(err, sqlite.ErrQueryTimeout):
+		if r != nil && (r.URL.Path == "/investigate/search" || r.URL.Path == "/investigate/detail") {
+			v := view{
+				Status:          copyTimeout,
+				Code:            "query_timeout",
+				Focus:           "status",
+				SuppressResults: true,
+			}
+			if r.Header.Get("HX-Request") == "true" {
+				writeStatusFragment(w, v, http.StatusGatewayTimeout)
+				return
+			}
+			w.Header().Set("X-Notice", "query_timeout")
+			s.render(w, r, "page", v, http.StatusGatewayTimeout)
+			return
+		}
+		safeError(w, http.StatusGatewayTimeout, "query_timeout", "Query timed out", true)
+	case errors.Is(err, sqlite.ErrBusy):
+		w.Header().Set("Retry-After", "5")
+		safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
+	default:
+		w.Header().Set("Retry-After", "5")
+		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
+	}
 }
 
 func (s *Server) isSessionAlive(ctx context.Context, sessionHash string) bool {

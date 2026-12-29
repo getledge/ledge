@@ -24,10 +24,9 @@ type adminView struct {
 }
 
 func (s *Server) requireOperator(w http.ResponseWriter, r *http.Request) (sqlite.Session, bool) {
-	sess, ok := s.readSession(r)
-	if !ok {
-		s.diag.authDenied.Add(1)
-		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
+	sess, err := s.readSession(r)
+	if err != nil {
+		s.writeSessionErr(w, r, err)
 		return sqlite.Session{}, false
 	}
 	if sess.Role != sqlite.RoleOperator {
@@ -239,9 +238,9 @@ func (s *Server) adminDiagnosticsGET(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logoutPOST(w http.ResponseWriter, r *http.Request) {
-	sess, ok := s.readSession(r)
-	if !ok {
-		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
+	sess, err := s.readSession(r)
+	if err != nil {
+		s.writeSessionErr(w, r, err)
 		return
 	}
 	if r.Header.Get("Origin") != s.origin {

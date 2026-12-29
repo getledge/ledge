@@ -18,6 +18,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// MaxMaterializedBytes caps the cumulative materialized JSON size of all
+// decoded events produced by a single OTLP ExportLogsServiceRequest so shared
+// Resource.Attributes cannot fan out across up to 200 records into multi-MiB
+// memory and disk amplification.
+const MaxMaterializedBytes = 512 * 1024
+
 var (
 	ErrInvalidOTLP      = errors.New("invalid otlp logs payload")
 	ErrUnsupportedValue = errors.New("unsupported otlp value type")
@@ -39,21 +45,32 @@ var severityTexts = [6]string{"TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"
 // ExportLogsServiceRequest into Ledge native events. Validation is whole-request:
 // any invalid or unsupported record rejects the entire payload.
 func DecodeExportLogsRequest(raw []byte, now time.Time) ([]model.Event, error) {
+	events, _, err := DecodeExportLogsRequestWithSize(raw, now)
+	return events, err
+}
+
+// DecodeExportLogsRequestWithSize parses and validates an OTLP/HTTP protobuf
+// ExportLogsServiceRequest into Ledge native events and returns the cumulative
+// materialized JSON byte size across all decoded events. Requests whose
+// cumulative materialized bytes exceed MaxMaterializedBytes (512 KiB) are
+// rejected with ErrBatchTooLarge.
+func DecodeExportLogsRequestWithSize(raw []byte, now time.Time) ([]model.Event, int, error) {
 	if len(raw) == 0 || len(raw) > model.MaxNativeBytes {
-		return nil, ErrInvalidOTLP
+		return nil, 0, ErrInvalidOTLP
 	}
 	var req collogspb.ExportLogsServiceRequest
 	if err := proto.Unmarshal(raw, &req); err != nil {
-		return nil, ErrInvalidOTLP
+		return nil, 0, ErrInvalidOTLP
 	}
 
 	var events []model.Event
+	materializedBytes := 0
 	for _, rl := range req.GetResourceLogs() {
 		var resAttrs map[string]any
 		if rl.GetResource() != nil && len(rl.GetResource().GetAttributes()) > 0 {
 			m, err := kvListToMap(rl.GetResource().GetAttributes(), 2)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			resAttrs = m
 		}
@@ -63,38 +80,42 @@ func DecodeExportLogsRequest(raw []byte, now time.Time) ([]model.Event, error) {
 				scopeMeta = map[string]any{}
 				if sc.GetName() != "" {
 					if !utf8.ValidString(sc.GetName()) || len(sc.GetName()) > 256 {
-						return nil, ErrInvalidOTLP
+						return nil, 0, ErrInvalidOTLP
 					}
 					scopeMeta["name"] = sc.GetName()
 				}
 				if sc.GetVersion() != "" {
 					if !utf8.ValidString(sc.GetVersion()) || len(sc.GetVersion()) > 128 {
-						return nil, ErrInvalidOTLP
+						return nil, 0, ErrInvalidOTLP
 					}
 					scopeMeta["version"] = sc.GetVersion()
 				}
 			}
 			for _, lr := range sl.GetLogRecords() {
 				if len(events) >= model.MaxNativeEvents {
-					return nil, ErrBatchTooLarge
+					return nil, 0, ErrBatchTooLarge
 				}
-				ev, err := convertLogRecord(lr, resAttrs, scopeMeta, now)
+				ev, evBytes, err := convertLogRecord(lr, resAttrs, scopeMeta, now)
 				if err != nil {
-					return nil, err
+					return nil, 0, err
+				}
+				materializedBytes += evBytes
+				if materializedBytes > MaxMaterializedBytes {
+					return nil, 0, ErrBatchTooLarge
 				}
 				events = append(events, ev)
 			}
 		}
 	}
 	if len(events) == 0 {
-		return nil, ErrInvalidOTLP
+		return nil, 0, ErrInvalidOTLP
 	}
-	return events, nil
+	return events, materializedBytes, nil
 }
 
-func convertLogRecord(lr *logspb.LogRecord, resAttrs, scopeMeta map[string]any, now time.Time) (model.Event, error) {
+func convertLogRecord(lr *logspb.LogRecord, resAttrs, scopeMeta map[string]any, now time.Time) (model.Event, int, error) {
 	if lr == nil {
-		return model.Event{}, ErrInvalidOTLP
+		return model.Event{}, 0, ErrInvalidOTLP
 	}
 
 	// Timestamp: prefer TimeUnixNano, fallback to ObservedTimeUnixNano.
@@ -103,11 +124,11 @@ func convertLogRecord(lr *logspb.LogRecord, resAttrs, scopeMeta map[string]any, 
 		tsNano = lr.GetObservedTimeUnixNano()
 	}
 	if tsNano == 0 || tsNano > math.MaxInt64 {
-		return model.Event{}, ErrInvalidOTLP
+		return model.Event{}, 0, ErrInvalidOTLP
 	}
 	micros := int64(tsNano / 1000)
 	if err := model.AdmitEventTime(micros, now); err != nil {
-		return model.Event{}, err
+		return model.Event{}, 0, err
 	}
 
 	// Severity: OTel 1..24 maps directly; 0 (UNSPECIFIED) defaults to 9 (INFO).
@@ -116,7 +137,7 @@ func convertLogRecord(lr *logspb.LogRecord, resAttrs, scopeMeta map[string]any, 
 		sev = 9
 	}
 	if sev < 1 || sev > 24 {
-		return model.Event{}, ErrInvalidOTLP
+		return model.Event{}, 0, ErrInvalidOTLP
 	}
 	sevText := severityTexts[(sev-1)/4]
 
@@ -125,50 +146,50 @@ func convertLogRecord(lr *logspb.LogRecord, resAttrs, scopeMeta map[string]any, 
 	if body := lr.GetBody(); body != nil && body.Value != nil {
 		sv, ok := body.Value.(*commonpb.AnyValue_StringValue)
 		if !ok {
-			return model.Event{}, ErrUnsupportedValue
+			return model.Event{}, 0, ErrUnsupportedValue
 		}
 		msg = sv.StringValue
 		if !utf8.ValidString(msg) || len(msg) > 16*1024 {
-			return model.Event{}, ErrInvalidOTLP
+			return model.Event{}, 0, ErrInvalidOTLP
 		}
 	}
 
 	// Attributes: reject reserved root keys on log records; namespace resource/scope safely.
 	rootMap, err := kvListToMap(lr.GetAttributes(), 1)
 	if err != nil {
-		return model.Event{}, err
+		return model.Event{}, 0, err
 	}
 	for k := range rootMap {
 		if reservedRootKeys[k] {
-			return model.Event{}, ErrInvalidOTLP
+			return model.Event{}, 0, ErrInvalidOTLP
 		}
 	}
 	if len(resAttrs) > 0 {
 		if _, exists := rootMap["otel_resource"]; exists {
-			return model.Event{}, ErrInvalidOTLP
+			return model.Event{}, 0, ErrInvalidOTLP
 		}
 		rootMap["otel_resource"] = resAttrs
 	}
 	if len(scopeMeta) > 0 {
 		if _, exists := rootMap["otel_scope"]; exists {
-			return model.Event{}, ErrInvalidOTLP
+			return model.Event{}, 0, ErrInvalidOTLP
 		}
 		rootMap["otel_scope"] = scopeMeta
 	}
 
 	attrsJSON, err := json.Marshal(rootMap)
 	if err != nil {
-		return model.Event{}, ErrInvalidOTLP
+		return model.Event{}, 0, ErrInvalidOTLP
 	}
 	if err := model.ValidateAttributes(attrsJSON); err != nil {
-		return model.Event{}, err
+		return model.Event{}, 0, err
 	}
 
 	// Trace & span correlation (log metadata only; no trace ingestion).
 	var tracePtr, spanPtr *string
 	if tb := lr.GetTraceId(); len(tb) > 0 {
 		if len(tb) != 16 {
-			return model.Event{}, ErrInvalidOTLP
+			return model.Event{}, 0, ErrInvalidOTLP
 		}
 		if !allZero(tb) {
 			s := hex.EncodeToString(tb)
@@ -177,11 +198,11 @@ func convertLogRecord(lr *logspb.LogRecord, resAttrs, scopeMeta map[string]any, 
 	}
 	if sb := lr.GetSpanId(); len(sb) > 0 {
 		if len(sb) != 8 {
-			return model.Event{}, ErrInvalidOTLP
+			return model.Event{}, 0, ErrInvalidOTLP
 		}
 		if !allZero(sb) {
 			if tracePtr == nil {
-				return model.Event{}, ErrInvalidOTLP
+				return model.Event{}, 0, ErrInvalidOTLP
 			}
 			s := hex.EncodeToString(sb)
 			spanPtr = &s
@@ -190,7 +211,7 @@ func convertLogRecord(lr *logspb.LogRecord, resAttrs, scopeMeta map[string]any, 
 
 	evID, err := newUUIDv4()
 	if err != nil {
-		return model.Event{}, err
+		return model.Event{}, 0, err
 	}
 	ev := model.Event{
 		EventID:         evID,
@@ -205,9 +226,9 @@ func convertLogRecord(lr *logspb.LogRecord, resAttrs, scopeMeta map[string]any, 
 	}
 	compact, err := json.Marshal(ev)
 	if err != nil || len(compact) > 32*1024 {
-		return model.Event{}, ErrInvalidOTLP
+		return model.Event{}, 0, ErrInvalidOTLP
 	}
-	return ev, nil
+	return ev, len(compact), nil
 }
 
 func kvListToMap(kvs []*commonpb.KeyValue, depth int) (map[string]any, error) {

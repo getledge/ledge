@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,11 +13,13 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/scott/ledge/internal/model"
 	"github.com/scott/ledge/internal/otlp"
+	"github.com/scott/ledge/internal/storage/sqlite"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
@@ -26,6 +29,7 @@ import (
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -344,5 +348,121 @@ func TestOTLPOutageBoundedShutdown(t *testing.T) {
 	_ = provider.Shutdown(shutCtx)
 	if time.Since(start) > 3*time.Second {
 		t.Fatalf("shutdown exceeded bound: %v", time.Since(start))
+	}
+}
+
+func TestOTLPFanOut413AndDiskGuardDiagnostics(t *testing.T) {
+	store, ts, readTok, writeTok, _ := newTestApp(t)
+	now := time.Now().UTC()
+
+	var freeBytes, totalBytes atomic.Int64
+	freeBytes.Store(50 << 30)
+	totalBytes.Store(100 << 30)
+	store.SetDiskStatFunc(func(string) (sqlite.DiskStat, error) {
+		return sqlite.DiskStat{FreeBytes: freeBytes.Load(), TotalBytes: totalBytes.Load()}, nil
+	})
+
+	postOTLP := func(body []byte) (int, http.Header, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/v1/logs", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+writeTok)
+		req.Header.Set("Content-Type", "application/x-protobuf")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header, b
+	}
+
+	// 1. Compact protobuf (< 32 KiB) with large Resource.Attributes x 200 records -> 413 payload_too_large.
+	resAttrs := make([]*commonpb.KeyValue, 4)
+	for i := range resAttrs {
+		resAttrs[i] = &commonpb.KeyValue{
+			Key:   fmt.Sprintf("res_pad_%d", i),
+			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: strings.Repeat("r", 6*1024)}},
+		}
+	}
+	recs := make([]*logspb.LogRecord, 200)
+	for i := range recs {
+		recs[i] = &logspb.LogRecord{
+			TimeUnixNano:   uint64(now.UnixNano()),
+			SeverityNumber: logspb.SeverityNumber_SEVERITY_NUMBER_INFO,
+			Body:           &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "fanout http test"}},
+		}
+	}
+	fanOutBody, err := proto.Marshal(&collogspb.ExportLogsServiceRequest{
+		ResourceLogs: []*logspb.ResourceLogs{{
+			Resource:  &resourcepb.Resource{Attributes: resAttrs},
+			ScopeLogs: []*logspb.ScopeLogs{{LogRecords: recs}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fanOutBody) >= 32*1024 {
+		t.Fatalf("expected compact wire protobuf < 32 KiB, got %d", len(fanOutBody))
+	}
+	status, _, respBody := postOTLP(fanOutBody)
+	if status != http.StatusRequestEntityTooLarge || !strings.Contains(string(respBody), `"payload_too_large"`) {
+		t.Fatalf("fan-out: status=%d body=%s want 413 payload_too_large", status, string(respBody))
+	}
+
+	// 2. Disk guard active (<20% free) -> 503 storage_unavailable + Retry-After: 5 + counter increment.
+	validBody, err := proto.Marshal(&collogspb.ExportLogsServiceRequest{
+		ResourceLogs: []*logspb.ResourceLogs{{
+			ScopeLogs: []*logspb.ScopeLogs{{
+				LogRecords: []*logspb.LogRecord{{
+					TimeUnixNano:   uint64(now.UnixNano()),
+					SeverityNumber: logspb.SeverityNumber_SEVERITY_NUMBER_INFO,
+					Body:           &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "disk guard otlp"}},
+				}},
+			}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	freeBytes.Store(10 << 30)
+	status, hdr, respBody := postOTLP(validBody)
+	if status != http.StatusServiceUnavailable {
+		t.Fatalf("disk guard otlp: got %d want 503 body=%s", status, string(respBody))
+	}
+	if hdr.Get("Retry-After") != "5" {
+		t.Fatalf("expected Retry-After: 5, got %q", hdr.Get("Retry-After"))
+	}
+	if !strings.Contains(string(respBody), `"storage_unavailable"`) {
+		t.Fatalf("expected storage_unavailable, got %s", string(respBody))
+	}
+
+	// Verify /admin/diagnostics reports incremented storage_pressure_rejected counter.
+	opClient, _ := loginLocalOperator(t, ts, ts.URL, readTok)
+	diagResp, err := opClient.Get(ts.URL + "/admin/diagnostics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagBody, _ := io.ReadAll(diagResp.Body)
+	diagResp.Body.Close()
+	if diagResp.StatusCode != http.StatusOK {
+		t.Fatalf("admin diagnostics: status=%d body=%s", diagResp.StatusCode, string(diagBody))
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(diagBody, &doc); err != nil {
+		t.Fatalf("unmarshal diagnostics: %v", err)
+	}
+	if doc["storage_pressure_rejected"].(float64) != 1 {
+		t.Fatalf("storage_pressure_rejected=%v want 1", doc["storage_pressure_rejected"])
+	}
+
+	// Restore disk headroom -> OTLP ingest succeeds.
+	freeBytes.Store(50 << 30)
+	status, _, respBody = postOTLP(validBody)
+	if status != http.StatusOK {
+		t.Fatalf("recovered otlp: got %d want 200 body=%s", status, string(respBody))
 	}
 }

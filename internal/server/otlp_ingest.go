@@ -59,7 +59,7 @@ func (s *Server) otlpIngest(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	events, err := otlp.DecodeExportLogsRequest(body, s.store.Now())
+	events, materializedBytes, err := otlp.DecodeExportLogsRequestWithSize(body, s.store.Now())
 	if err != nil {
 		s.diag.ingestRejected.Add(1)
 		if errors.Is(err, otlp.ErrBatchTooLarge) {
@@ -69,12 +69,16 @@ func (s *Server) otlpIngest(w http.ResponseWriter, r *http.Request) {
 		safeError(w, http.StatusBadRequest, "invalid_event", "Event validation failed", false)
 		return
 	}
-	accepted, err := s.store.CommitOTLP(r.Context(), scope, tokenHash, events, len(body))
+	accepted, err := s.store.CommitOTLP(r.Context(), scope, tokenHash, events, materializedBytes)
 	if err != nil {
 		switch {
 		case errors.Is(err, sqlite.ErrUnauthorized):
 			s.diag.authDenied.Add(1)
 			safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
+		case errors.Is(err, sqlite.ErrDiskGuard), errors.Is(err, sqlite.ErrStoragePressure):
+			s.diag.storagePressureRejected.Add(1)
+			w.Header().Set("Retry-After", "5")
+			safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		case errors.Is(err, sqlite.ErrBusy):
 			w.Header().Set("Retry-After", "5")
 			safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)

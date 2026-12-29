@@ -8,8 +8,15 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
+	"go.opentelemetry.io/otel/sdk/resource"
+)
+
+const (
+	maxAttrDepth     = 8
+	maxLogValueDepth = 8
 )
 
 var sensitiveKeyParts = []string{
@@ -28,12 +35,14 @@ var sensitiveKeyParts = []string{
 // literal secrets from messages and strings, and fails closed on arbitrary objects
 // BEFORE records enter OpenTelemetry batching or export.
 type RedactingSlogHandler struct {
-	next     slog.Handler
-	secrets  []string
-	groups   []string
-	attrs    []slog.Attr
-	redacted *atomic.Int64
-	dropped  *atomic.Int64
+	next      slog.Handler
+	secrets   []string
+	groups    []string
+	attrs     []slog.Attr
+	dropGroup bool
+	invalid   bool
+	redacted  *atomic.Int64
+	dropped   *atomic.Int64
 }
 
 // NewRedactingSlogHandler creates a pre-OTel redacting slog.Handler.
@@ -60,17 +69,54 @@ func (h *RedactingSlogHandler) Enabled(ctx context.Context, level slog.Level) bo
 }
 
 func (h *RedactingSlogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if h.invalid || len(attrs) == 0 {
+		return h
+	}
+	if h.dropGroup {
+		for _, a := range attrs {
+			if !a.Equal(slog.Attr{}) {
+				h.redacted.Add(1)
+			}
+		}
+		return h
+	}
+	sanitized, ok := h.redactAttrs(attrs, len(h.groups) == 0, 1+len(h.groups))
+	if !ok {
+		cp := *h
+		cp.invalid = true
+		return &cp
+	}
+	if len(sanitized) == 0 {
+		return h
+	}
 	cp := *h
-	cp.attrs = append(slices.Clone(h.attrs), attrs...)
+	cp.attrs = mergeAttrsAtGroups(h.attrs, h.groups, sanitized)
 	return &cp
 }
 
 func (h *RedactingSlogHandler) WithGroup(name string) slog.Handler {
-	if name == "" {
+	if name == "" || h.invalid {
 		return h
 	}
+	if h.dropGroup {
+		return h
+	}
+	if isSensitiveKey(name) || (len(h.groups) == 0 && reservedRootKeys[name]) {
+		cp := *h
+		cp.dropGroup = true
+		return &cp
+	}
+	if 1+len(h.groups)+1 > maxAttrDepth {
+		cp := *h
+		cp.invalid = true
+		return &cp
+	}
+	gScrub, gChanged := scrubLiterals(name, h.secrets)
+	if gChanged {
+		h.redacted.Add(1)
+	}
 	cp := *h
-	cp.groups = append(slices.Clone(h.groups), name)
+	cp.groups = append(slices.Clone(h.groups), gScrub)
 	return &cp
 }
 
@@ -78,52 +124,52 @@ func (h *RedactingSlogHandler) Handle(ctx context.Context, r slog.Record) error 
 	if h.next == nil {
 		return nil
 	}
+	if h.invalid {
+		h.dropped.Add(1)
+		return nil
+	}
+
+	var finalAttrs []slog.Attr
+	if h.dropGroup {
+		r.Attrs(func(a slog.Attr) bool {
+			if !a.Equal(slog.Attr{}) {
+				h.redacted.Add(1)
+			}
+			return true
+		})
+		finalAttrs = h.attrs
+	} else {
+		recAttrs := make([]slog.Attr, 0, r.NumAttrs())
+		r.Attrs(func(a slog.Attr) bool {
+			recAttrs = append(recAttrs, a)
+			return true
+		})
+		sanitized, ok := h.redactAttrs(recAttrs, len(h.groups) == 0, 1+len(h.groups))
+		if !ok {
+			h.dropped.Add(1)
+			return nil
+		}
+		finalAttrs = mergeAttrsAtGroups(h.attrs, h.groups, sanitized)
+	}
+
 	msg, changed := scrubLiterals(r.Message, h.secrets)
 	if changed {
 		h.redacted.Add(1)
 	}
 	out := slog.NewRecord(r.Time, r.Level, msg, r.PC)
-
-	all := make([]slog.Attr, 0, len(h.attrs)+r.NumAttrs())
-	all = append(all, h.attrs...)
-	r.Attrs(func(a slog.Attr) bool {
-		all = append(all, a)
-		return true
-	})
-
-	sanitized, ok := h.redactAttrs(all, len(h.groups) == 0, 1)
-	if !ok {
-		h.dropped.Add(1)
-		return nil
-	}
-	// Wrap in active groups from innermost outward.
-	for i := len(h.groups) - 1; i >= 0; i-- {
-		gName := h.groups[i]
-		if isSensitiveKey(gName) || (i == 0 && reservedRootKeys[gName]) {
-			h.redacted.Add(1)
-			sanitized = nil
-			break
-		}
-		gScrub, gChanged := scrubLiterals(gName, h.secrets)
-		if gChanged {
-			h.redacted.Add(1)
-		}
-		anyAttrs := make([]any, len(sanitized))
-		for j, a := range sanitized {
-			anyAttrs[j] = a
-		}
-		sanitized = []slog.Attr{slog.Group(gScrub, anyAttrs...)}
-	}
-	out.AddAttrs(sanitized...)
+	out.AddAttrs(finalAttrs...)
 	return h.next.Handle(ctx, out)
 }
 
 func (h *RedactingSlogHandler) redactAttrs(in []slog.Attr, atRoot bool, depth int) ([]slog.Attr, bool) {
-	if depth > 8 {
+	if depth > maxAttrDepth {
 		return nil, false
 	}
 	out := make([]slog.Attr, 0, len(in))
 	for _, a := range in {
+		if a.Equal(slog.Attr{}) {
+			continue
+		}
 		v, ok := safeResolve(a.Value)
 		if !ok {
 			return nil, false
@@ -134,6 +180,9 @@ func (h *RedactingSlogHandler) redactAttrs(in []slog.Attr, atRoot bool, depth in
 				return nil, false
 			}
 			out = append(out, sub...)
+			continue
+		}
+		if a.Key == "" && v.Kind() == slog.KindAny && v.Any() == nil {
 			continue
 		}
 		if isSensitiveKey(a.Key) || (atRoot && reservedRootKeys[a.Key]) {
@@ -176,11 +225,10 @@ func (h *RedactingSlogHandler) redactAttrs(in []slog.Attr, atRoot bool, depth in
 			if !ok {
 				return nil, false
 			}
-			anySub := make([]any, len(sub))
-			for i, sa := range sub {
-				anySub[i] = sa
+			if len(sub) == 0 {
+				continue
 			}
-			out = append(out, slog.Group(k, anySub...))
+			out = append(out, groupAttr(k, sub))
 		case slog.KindAny:
 			if v.Any() == nil {
 				out = append(out, slog.Any(k, nil))
@@ -195,13 +243,87 @@ func (h *RedactingSlogHandler) redactAttrs(in []slog.Attr, atRoot bool, depth in
 	return out, true
 }
 
+func mergeAttrsAtGroups(base []slog.Attr, groups []string, added []slog.Attr) []slog.Attr {
+	if len(added) == 0 {
+		return base
+	}
+	if len(groups) == 0 {
+		return mergeAttrList(base, added)
+	}
+	gName := groups[0]
+	out := slices.Clone(base)
+	for i, a := range out {
+		if a.Key == gName && a.Value.Kind() == slog.KindGroup {
+			merged := mergeAttrsAtGroups(a.Value.Group(), groups[1:], added)
+			out[i] = groupAttr(gName, merged)
+			return out
+		}
+	}
+	nested := wrapInGroups(groups, added)
+	for i, a := range out {
+		if a.Key == gName {
+			out[i] = nested
+			return out
+		}
+	}
+	return append(out, nested)
+}
+
+func mergeAttrList(base, added []slog.Attr) []slog.Attr {
+	out := slices.Clone(base)
+	for _, a := range added {
+		replaced := false
+		for i, existing := range out {
+			if existing.Key != a.Key {
+				continue
+			}
+			if existing.Value.Kind() == slog.KindGroup && a.Value.Kind() == slog.KindGroup {
+				merged := mergeAttrList(existing.Value.Group(), a.Value.Group())
+				out[i] = groupAttr(a.Key, merged)
+			} else {
+				out[i] = a
+			}
+			replaced = true
+			break
+		}
+		if !replaced {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func wrapInGroups(groups []string, attrs []slog.Attr) slog.Attr {
+	cur := attrs
+	for i := len(groups) - 1; i >= 0; i-- {
+		cur = []slog.Attr{groupAttr(groups[i], cur)}
+	}
+	return cur[0]
+}
+
+func groupAttr(key string, attrs []slog.Attr) slog.Attr {
+	return slog.Attr{Key: key, Value: slog.GroupValue(attrs...)}
+}
+
+// safeResolve evaluates LogValuers synchronously with a bounded step limit.
+// Unlike slog.Value.Resolve, panicking or cyclic LogValuers fail closed instead
+// of producing !PANIC: or !MAX_LOG_VALUES_EXCEEDED strings onto the wire.
 func safeResolve(v slog.Value) (out slog.Value, ok bool) {
 	defer func() {
 		if recover() != nil {
-			ok = false
+			out, ok = slog.Value{}, false
 		}
 	}()
-	return v.Resolve(), true
+	for i := 0; i < maxLogValueDepth; i++ {
+		if v.Kind() != slog.KindLogValuer {
+			return v, true
+		}
+		v = v.LogValuer().LogValue()
+	}
+	if v.Kind() != slog.KindLogValuer {
+		return v, true
+	}
+	return slog.Value{}, false
 }
 
 // RedactingProcessor wraps a downstream OpenTelemetry sdk/log.Processor as
@@ -228,7 +350,11 @@ func (p *RedactingProcessor) RedactedCount() int64 { return p.redacted.Load() }
 func (p *RedactingProcessor) DroppedCount() int64  { return p.dropped.Load() }
 
 func (p *RedactingProcessor) OnEmit(ctx context.Context, r *sdklog.Record) error {
-	if p.next == nil {
+	if p.next == nil || r == nil {
+		return nil
+	}
+	if !p.resourceAllowed(r.Resource()) {
+		p.dropped.Add(1)
 		return nil
 	}
 	cloned := r.Clone()
@@ -247,7 +373,8 @@ func (p *RedactingProcessor) OnEmit(ctx context.Context, r *sdklog.Record) error
 		return nil
 	}
 
-	var updates []otellog.KeyValue
+	kept := make([]otellog.KeyValue, 0, cloned.AttributesLen())
+	anyChanged := false
 	dropRecord := false
 	cloned.WalkAttributes(func(kv otellog.KeyValue) bool {
 		if reservedRootKeys[kv.Key] {
@@ -256,9 +383,16 @@ func (p *RedactingProcessor) OnEmit(ctx context.Context, r *sdklog.Record) error
 			dropRecord = true
 			return false
 		}
+		if _, keyHasSecret := scrubLiterals(kv.Key, p.secrets); keyHasSecret {
+			// Top-level keys containing secret literals cannot be renamed or deleted
+			// cleanly on sdklog.Record without rebuilding; fail closed.
+			dropRecord = true
+			return false
+		}
 		if isSensitiveKey(kv.Key) {
 			p.redacted.Add(1)
-			updates = append(updates, otellog.String(kv.Key, "[REDACTED]"))
+			anyChanged = true
+			kept = append(kept, otellog.String(kv.Key, "[REDACTED]"))
 			return true
 		}
 		rv, changed, ok := p.redactValue(kv.Value, 1)
@@ -268,18 +402,63 @@ func (p *RedactingProcessor) OnEmit(ctx context.Context, r *sdklog.Record) error
 		}
 		if changed {
 			p.redacted.Add(1)
-			updates = append(updates, otellog.KeyValue{Key: kv.Key, Value: rv})
+			anyChanged = true
 		}
+		kept = append(kept, otellog.KeyValue{Key: kv.Key, Value: rv})
 		return true
 	})
 	if dropRecord {
 		p.dropped.Add(1)
 		return nil
 	}
-	if len(updates) > 0 {
-		cloned.SetAttributes(updates...)
+	if anyChanged {
+		cloned.SetAttributes(kept...)
 	}
 	return p.next.OnEmit(ctx, &cloned)
+}
+
+func (p *RedactingProcessor) resourceAllowed(res *resource.Resource) bool {
+	if res == nil {
+		return true
+	}
+	iter := res.Iter()
+	for iter.Next() {
+		kv := iter.Attribute()
+		k := string(kv.Key)
+		if isSensitiveKey(k) {
+			return false
+		}
+		if _, hasSecret := scrubLiterals(k, p.secrets); hasSecret {
+			return false
+		}
+		switch kv.Value.Type() {
+		case attribute.EMPTY, attribute.BOOL, attribute.INT64, attribute.BOOLSLICE, attribute.INT64SLICE:
+		case attribute.FLOAT64:
+			f := kv.Value.AsFloat64()
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return false
+			}
+		case attribute.FLOAT64SLICE:
+			for _, f := range kv.Value.AsFloat64Slice() {
+				if math.IsNaN(f) || math.IsInf(f, 0) {
+					return false
+				}
+			}
+		case attribute.STRING:
+			if _, hasSecret := scrubLiterals(kv.Value.AsString(), p.secrets); hasSecret {
+				return false
+			}
+		case attribute.STRINGSLICE:
+			for _, s := range kv.Value.AsStringSlice() {
+				if _, hasSecret := scrubLiterals(s, p.secrets); hasSecret {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (p *RedactingProcessor) Enabled(ctx context.Context, param sdklog.EnabledParameters) bool {
@@ -301,11 +480,17 @@ func (p *RedactingProcessor) ForceFlush(ctx context.Context) error {
 }
 
 func (p *RedactingProcessor) redactValue(v otellog.Value, depth int) (otellog.Value, bool, bool) {
-	if depth > 8 {
+	if depth > maxAttrDepth {
 		return otellog.Value{}, false, false
 	}
 	switch v.Kind() {
-	case otellog.KindEmpty, otellog.KindBool, otellog.KindInt64, otellog.KindFloat64:
+	case otellog.KindEmpty, otellog.KindBool, otellog.KindInt64:
+		return v, false, true
+	case otellog.KindFloat64:
+		f := v.AsFloat64()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return otellog.Value{}, false, false
+		}
 		return v, false, true
 	case otellog.KindString:
 		s, changed := scrubLiterals(v.AsString(), p.secrets)

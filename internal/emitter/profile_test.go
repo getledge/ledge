@@ -19,8 +19,8 @@ import (
 // Profile knobs for local evidence runs. CI uses the short defaults; the
 // required 5-minute outage and longer baseline are run locally with e.g.
 //
-//	HEARTHLOG_SDK_OUTAGE=5m HEARTHLOG_SDK_OUTAGE_RATE=100 go test -run Outage -v ./internal/emitter
-//	HEARTHLOG_SDK_BASELINE=5m go test -run Baseline -v ./internal/emitter
+//	LEDGE_SDK_OUTAGE=5m LEDGE_SDK_OUTAGE_RATE=100 go test -run Outage -v ./internal/emitter
+//	LEDGE_SDK_BASELINE=5m go test -run Baseline -v ./internal/emitter
 func envDuration(t *testing.T, key string, def time.Duration) time.Duration {
 	v := os.Getenv(key)
 	if v == "" {
@@ -114,7 +114,7 @@ func logResult(t *testing.T, r profileResult) {
 // 5/s baseline against a healthy receiver and gates handler p95 < 1ms. The
 // gate applies to non-race builds; -race (CI) inflates timings and only logs.
 func TestHandlerLatencyBaseline(t *testing.T) {
-	dur := envDuration(t, "HEARTHLOG_SDK_BASELINE", 2*time.Second)
+	dur := envDuration(t, "LEDGE_SDK_BASELINE", 2*time.Second)
 	const rate = 5
 	ns := newNativeServer(t)
 	h := newTestHandler(t, Config{Endpoint: ns.endpoint()}, nil, tuning{})
@@ -152,8 +152,8 @@ func TestHandlerLatencyBaseline(t *testing.T) {
 // event is exactly accounted: acked + dropped == handled, and the receiver
 // committed exactly the acked events.
 func TestEndpointOutageBoundedAndAccounted(t *testing.T) {
-	dur := envDuration(t, "HEARTHLOG_SDK_OUTAGE", 2*time.Second)
-	rate := envInt(t, "HEARTHLOG_SDK_OUTAGE_RATE", 100)
+	dur := envDuration(t, "LEDGE_SDK_OUTAGE", 2*time.Second)
+	rate := envInt(t, "LEDGE_SDK_OUTAGE_RATE", 100)
 	ns := newNativeServer(t)
 	ns.dropBodies = true
 	var down atomic.Bool

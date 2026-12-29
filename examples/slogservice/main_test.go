@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"example.invalid/hearthlog/internal/emitter"
+	"github.com/scott/ledge/internal/emitter"
 )
 
 // fakeIngest is a minimal synthetic NATIVE-V1 receiver for the example.

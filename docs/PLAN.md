@@ -1,4 +1,4 @@
-# Hearthlog implementation plan
+# Ledge implementation plan
 
 ## Low-volume MVP rationale and evolution
 SQLite is deliberately the initial store for a low-volume, single-node MVP: one deployable Go service with local durable storage is simpler to operate than a separate database server. Go and htmx remain the interface stack. PostgreSQL is a future option if observed needs justify a separate service, not a second MVP implementation or an automatic migration.

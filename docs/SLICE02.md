@@ -33,7 +33,7 @@ openssl rand -hex 16 > "$STATE_DIR/canary.txt"
 
 ```bash
 # Build server
-CGO_ENABLED=1 go build -tags "fts5 sqlite_omit_load_extension" -o "$BUILD_DIR/hearthlog" ./cmd/hearthlog
+CGO_ENABLED=1 go build -tags "fts5 sqlite_omit_load_extension" -o "$BUILD_DIR/ledge" ./cmd/ledge
 
 # Build synthetic emitter
 CGO_ENABLED=1 go build -tags "fts5 sqlite_omit_load_extension" -o "$BUILD_DIR/synthetic" ./cmd/synthetic
@@ -63,7 +63,7 @@ A state directory created before the receipts schema cannot be opened. The proce
 
 ```bash
 # Start server (generates read.token/write.token 0600 in STATE_DIR)
-"$BUILD_DIR/hearthlog" -state "$STATE_DIR" -listen 127.0.0.1:8787 &
+"$BUILD_DIR/ledge" -state "$STATE_DIR" -listen 127.0.0.1:8787 &
 SERVER_PID=$!
 
 # Wait for readiness
@@ -80,7 +80,7 @@ kill -SIGTERM $SERVER_PID
 wait $SERVER_PID
 
 # Restart with SAME state directory (no reseed)
-"$BUILD_DIR/hearthlog" -state "$STATE_DIR" -listen 127.0.0.1:8787 &
+"$BUILD_DIR/ledge" -state "$STATE_DIR" -listen 127.0.0.1:8787 &
 SERVER_PID=$!
 curl --retry 5 --retry-connrefused --retry-max-time 10 -sf http://127.0.0.1:8787/health
 ```

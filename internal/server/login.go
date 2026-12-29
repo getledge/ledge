@@ -8,7 +8,7 @@ import (
 	"html/template"
 	"net/http"
 
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 var loginTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>

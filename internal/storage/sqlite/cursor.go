@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 const cursorTTL = 15 * time.Minute

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/scott/ledge/internal/model"
 )
 
 func nativeBody(t *testing.T, batchID string, n int, msg string) []byte {

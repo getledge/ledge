@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"example.invalid/hearthlog/internal/server"
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/server"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 type cliConfig struct {
@@ -114,7 +114,7 @@ func main() {
 		fatal("state mkdir")
 	}
 
-	dbPath := filepath.Join(abs, "hearthlog.db")
+	dbPath := filepath.Join(abs, "ledge.db")
 	store, err := sqlite.Open(dbPath)
 	if err != nil {
 		logOpenFailure(slog.Default(), err)

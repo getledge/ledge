@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/hearthlog/internal/emitter"
-	"example.invalid/hearthlog/internal/model"
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/emitter"
+	"github.com/scott/ledge/internal/model"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 func TestPipeline100(t *testing.T) {

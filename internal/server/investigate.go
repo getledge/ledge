@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/model"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 const (
@@ -45,7 +45,7 @@ const busyPage = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin">
-<title>Hearthlog</title>
+<title>Ledge</title>
 <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>

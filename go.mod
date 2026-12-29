@@ -1,4 +1,4 @@
-module example.invalid/hearthlog
+module github.com/scott/ledge
 
 go 1.27.3
 

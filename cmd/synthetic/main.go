@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"example.invalid/hearthlog/internal/emitter"
+	"github.com/scott/ledge/internal/emitter"
 )
 
 func main() {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 func skeletonPost(t *testing.T, ts *httptest.Server, token string, raw []byte, path string) (int, http.Header, []byte) {

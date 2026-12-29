@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 var updateWire = flag.Bool("update-wire", false, "rewrite testdata/wire golden fixtures")

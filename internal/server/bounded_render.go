@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"io"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 type boundedWriter struct {

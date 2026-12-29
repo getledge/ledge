@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 func TestResultHTTPBytes(t *testing.T) {

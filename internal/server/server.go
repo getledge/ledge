@@ -9,7 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 // OIDCConfig configures operator-chosen OIDC Authorization Code + PKCE identity.
@@ -26,7 +26,7 @@ type OIDCConfig struct {
 	HTTPClient            *http.Client
 }
 
-// Config configures a Hearthlog HTTP server. Remote (non-loopback) origins
+// Config configures a Ledge HTTP server. Remote (non-loopback) origins
 // strictly require TLS and OIDC identity; loopback synthetic tokens are
 // forbidden in remote mode.
 type Config struct {

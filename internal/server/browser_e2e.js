@@ -57,7 +57,7 @@ function redact(s) {
   return String(s)
     .replace(/token=[^&\s"']+/gi, 'token=REDACTED')
     .replace(/csrf=[^&\s"']+/gi, 'csrf=REDACTED')
-    .replace(/hl_session=[^;\s"']+/gi, 'hl_session=REDACTED');
+    .replace(/ledge_session=[^;\s"']+/gi, 'ledge_session=REDACTED');
 }
 
 function oneLine(s, n) {
@@ -224,7 +224,7 @@ XMLHttpRequest.prototype.abort = function(){
 })();`;
 
 async function launchChrome() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-e2e-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledge-e2e-'));
   const proc = spawn(CHROME, [
     '--headless=new',
     '--disable-gpu',

@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"example.invalid/hearthlog/internal/model"
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/model"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 var errForm = errors.New("form validation failed")

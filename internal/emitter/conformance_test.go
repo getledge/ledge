@@ -14,7 +14,7 @@ import (
 	"testing/slogtest"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 // queuedEvents returns the events currently held in the queue (test only).

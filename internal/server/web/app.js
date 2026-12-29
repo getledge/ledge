@@ -441,12 +441,12 @@ var el=doc.getElementById("live-client");
 if(!el)return;
 var saved="";
 try{
-if(typeof sessionStorage!=="undefined"&&sessionStorage)saved=sessionStorage.getItem("hl_live_client")||"";
+if(typeof sessionStorage!=="undefined"&&sessionStorage)saved=sessionStorage.getItem("ledge_live_client")||"";
 }catch(err){saved="";}
 if(/^[a-z0-9]{8,32}$/.test(saved))el.value=saved;
 else if(!el.value)el.value=randomClient();
 try{
-if(typeof sessionStorage!=="undefined"&&sessionStorage&&el.value)sessionStorage.setItem("hl_live_client",el.value);
+if(typeof sessionStorage!=="undefined"&&sessionStorage&&el.value)sessionStorage.setItem("ledge_live_client",el.value);
 }catch(err){}
 }
 function applyAsOf(v){

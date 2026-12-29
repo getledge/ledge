@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 var ErrNotFound = errors.New("not found")

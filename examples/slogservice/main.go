@@ -1,5 +1,5 @@
 // Command slogservice is a compilable synthetic service showing how a Go
-// program adopts the Hearthlog slog SDK without losing its existing logging.
+// program adopts the Ledge slog SDK without losing its existing logging.
 //
 // Remote logging is opt-in: with no -endpoint the service keeps only its
 // prior local handler (safe disable). All names and values are synthetic;
@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"example.invalid/hearthlog/internal/emitter"
+	"github.com/scott/ledge/internal/emitter"
 )
 
 func main() {
@@ -31,7 +31,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("slogservice", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	endpoint := fs.String("endpoint", "", "Hearthlog ingest URL; empty disables remote logging")
+	endpoint := fs.String("endpoint", "", "Ledge ingest URL; empty disables remote logging")
 	tokenFile := fs.String("token-file", "", "file holding the source write token (never a flag value)")
 	secretFile := fs.String("secret-file", "", "optional file of extra literal values to scrub, one per line")
 	events := fs.Int("events", 20, "synthetic requests to simulate")

@@ -26,8 +26,8 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/model"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 type mockIDP struct {
@@ -192,7 +192,7 @@ func openTempStore(t *testing.T) *sqlite.Store {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store, err := sqlite.Open(filepath.Join(dir, "hearthlog.db"))
+	store, err := sqlite.Open(filepath.Join(dir, "ledge.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

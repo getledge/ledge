@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/model"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {

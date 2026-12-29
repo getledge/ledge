@@ -21,11 +21,11 @@ import (
 	"sync"
 	"time"
 
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 const (
-	oidcStateCookie  = "hl_oidc_state"
+	oidcStateCookie  = "ledge_oidc_state"
 	oidcStateTTL     = 5 * time.Minute
 	oidcMaxRespBytes = 256 * 1024
 	oidcMaxSkew      = 5 * time.Minute

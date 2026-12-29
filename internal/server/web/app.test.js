@@ -747,3 +747,113 @@ test('live start freezes trace_id filter into live-form', () => {
   assert.strictEqual(frozen[0].value, '4bf92f3577b34da6a3ce929d0e0e4736');
   assert.strictEqual(frozen[0].className, 'live-filter');
 });
+
+test('clearProtected scrubs all protected forms and live-filter inputs', () => {
+  const winListeners = {};
+  const liveFilter1 = { className: 'live-filter', name: 'term', value: 'secret-term', removed: false, remove() { this.removed = true; } };
+  const liveFilter2 = { className: 'live-filter', name: 'source', value: 'src_demo_api', removed: false, remove() { this.removed = true; } };
+  function mkForm(fields, extras) {
+    return {
+      tagName: 'FORM',
+      querySelector(sel) {
+        for (const [k, v] of Object.entries(fields)) {
+          if (sel === `input[name="${k}"]` || sel === `[name="${k}"]`) return v;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === '.live-filter') return extras || [];
+        const out = [];
+        for (const [k, v] of Object.entries(fields)) {
+          if (sel === `[name="${k}"]`) out.push(v);
+        }
+        return out;
+      }
+    };
+  }
+  const f1Fields = { csrf: { value: 'csrf1' }, term: { value: 'sensitive1' }, cursor: { value: 'cur1' } };
+  const f2Fields = { csrf: { value: 'csrf2' }, view: { value: 'saved_ops' } };
+  const f3Fields = { csrf: { value: 'csrf3' }, severity: { value: '17' } };
+  const form1 = mkForm(f1Fields, []);
+  const form2 = mkForm(f2Fields, []);
+  const form3 = mkForm(f3Fields, [liveFilter1, liveFilter2]);
+
+  const env = makeEnv();
+  env.elements['investigation'] = {
+    querySelector: () => form1,
+    querySelectorAll: (sel) => (sel === 'form' ? [form1, form2, form3] : [])
+  };
+  env.sandbox.document.querySelectorAll = (sel) => {
+    if (sel === 'form') return [form1, form2, form3];
+    if (sel === '.live-filter') return [liveFilter1, liveFilter2];
+    return [];
+  };
+  env.sandbox.window.addEventListener = (ev, cb) => { winListeners[ev] = cb; };
+  vm.runInNewContext(fs.readFileSync(APP_PATH, 'utf8'), env.sandbox);
+
+  assert.strictEqual(typeof winListeners.pagehide, 'function');
+  winListeners.pagehide();
+
+  assert.strictEqual(f1Fields.csrf.value, '');
+  assert.strictEqual(f1Fields.term.value, '');
+  assert.strictEqual(f1Fields.cursor.value, '');
+  assert.strictEqual(f2Fields.csrf.value, '');
+  assert.strictEqual(f2Fields.view.value, '');
+  assert.strictEqual(f3Fields.csrf.value, '');
+  assert.strictEqual(f3Fields.severity.value, '');
+  assert.strictEqual(liveFilter1.value, '');
+  assert.strictEqual(liveFilter1.removed, true);
+  assert.strictEqual(liveFilter2.value, '');
+  assert.strictEqual(liveFilter2.removed, true);
+});
+
+test('admin.js scrubs minted token value and csrf on pagehide and reloads on persisted pageshow', () => {
+  const ADMIN_JS_PATH = 'internal/server/web/admin.js';
+  const winListeners = {};
+  const mintedVal = { textContent: 'deadbeef'.repeat(8) };
+  let boxRemoved = false;
+  const mintedBox = {
+    parentNode: {
+      removeChild(node) {
+        if (node === mintedBox) boxRemoved = true;
+      }
+    }
+  };
+  const csrfInput = { value: 'csrf-admin-tok' };
+  let reloaded = false;
+  const sandbox = {
+    document: {
+      getElementById(id) {
+        if (id === 'minted-token-value') return mintedVal;
+        if (id === 'minted-token') return mintedBox;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === 'form') {
+          return [{
+            querySelectorAll(s) { return s === 'input[name="csrf"]' ? [csrfInput] : []; }
+          }];
+        }
+        return [];
+      }
+    },
+    window: {
+      addEventListener(ev, cb) { winListeners[ev] = cb; },
+      location: { reload() { reloaded = true; } }
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(ADMIN_JS_PATH, 'utf8'), sandbox);
+
+  assert.strictEqual(typeof winListeners.pagehide, 'function');
+  assert.strictEqual(typeof winListeners.pageshow, 'function');
+
+  winListeners.pagehide();
+  assert.strictEqual(mintedVal.textContent, '');
+  assert.strictEqual(boxRemoved, true);
+  assert.strictEqual(csrfInput.value, '');
+
+  winListeners.pageshow({ persisted: false });
+  assert.strictEqual(reloaded, false);
+  winListeners.pageshow({ persisted: true });
+  assert.strictEqual(reloaded, true);
+});

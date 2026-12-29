@@ -29,26 +29,26 @@ func protoMedia(ct string) bool {
 // Bearer write-only source token. Unlike POST /api/v1/batches, OTLP has no
 // 48h batch receipt deduplication and provides at-least-once semantics only.
 func (s *Server) otlpIngest(w http.ResponseWriter, r *http.Request) {
-	scope, tokenHash, ok := s.authenticateWrite(r)
-	if !ok {
-		s.diag.authDenied.Add(1)
-		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
+	scope, tokenHash, err := s.authenticateWrite(r)
+	if err != nil {
+		s.writeIngestAuthErr(w, err, false)
 		return
 	}
+	wd := s.wsDiag(scope.WorkspaceID)
 	if allowed, waitSec := s.limiter.allow(scope.WorkspaceID+"/"+scope.SourceID, s.store.AuthNow()); !allowed {
-		s.diag.ingestRateLimited.Add(1)
+		wd.ingestRateLimited.Add(1)
 		w.Header().Set("Retry-After", strconv.Itoa(waitSec))
 		safeError(w, http.StatusTooManyRequests, "rate_limited", "Rate limit exceeded", true)
 		return
 	}
 	if !protoMedia(r.Header.Get("Content-Type")) {
-		s.diag.ingestRejected.Add(1)
+		wd.ingestRejected.Add(1)
 		safeError(w, http.StatusUnsupportedMediaType, "unsupported_media", "Unsupported media type", false)
 		return
 	}
 	body, err := readNativeBody(r)
 	if err != nil {
-		s.diag.ingestRejected.Add(1)
+		wd.ingestRejected.Add(1)
 		switch {
 		case errors.Is(err, errPayloadTooLarge):
 			safeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload too large", false)
@@ -61,7 +61,7 @@ func (s *Server) otlpIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	events, materializedBytes, err := otlp.DecodeExportLogsRequestWithSize(body, s.store.Now())
 	if err != nil {
-		s.diag.ingestRejected.Add(1)
+		wd.ingestRejected.Add(1)
 		if errors.Is(err, otlp.ErrBatchTooLarge) {
 			safeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload too large", false)
 			return
@@ -76,14 +76,14 @@ func (s *Server) otlpIngest(w http.ResponseWriter, r *http.Request) {
 			s.diag.authDenied.Add(1)
 			safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
 		case errors.Is(err, sqlite.ErrDiskGuard), errors.Is(err, sqlite.ErrStoragePressure):
-			s.diag.storagePressureRejected.Add(1)
+			wd.storagePressureRejected.Add(1)
 			w.Header().Set("Retry-After", "5")
 			safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		case errors.Is(err, sqlite.ErrBusy):
 			w.Header().Set("Retry-After", "5")
 			safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
 		case errors.Is(err, model.ErrValidation):
-			s.diag.ingestRejected.Add(1)
+			wd.ingestRejected.Add(1)
 			safeError(w, http.StatusBadRequest, "invalid_event", "Event validation failed", false)
 		default:
 			w.Header().Set("Retry-After", "5")
@@ -91,7 +91,7 @@ func (s *Server) otlpIngest(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.diag.ingestAccepted.Add(int64(accepted))
+	wd.ingestAccepted.Add(int64(accepted))
 	respBytes, err := proto.Marshal(&collogspb.ExportLogsServiceResponse{})
 	if err != nil {
 		safeError(w, http.StatusInternalServerError, "internal", "Internal error", false)

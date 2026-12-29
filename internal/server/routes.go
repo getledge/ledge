@@ -7,15 +7,33 @@ import (
 	"time"
 )
 
-// maxConcurrent is the HTTP in-flight limit. It is a separate layer from the
-// writer queue, which admits at most 64 jobs and 16MiB. Ingest takes an HTTP
-// slot and then a writer-queue slot. A full HTTP limit returns 503 before
-// writer admission runs. Searches do not enter the writer queue.
-const maxConcurrent = 64
+// Per-Server partitioned HTTP concurrency limits. Separate pools ensure
+// unauthenticated public traffic cannot starve authenticated operators or
+// log ingestion, and separate Server instances never share a global semaphore.
+const (
+	maxConcurrentIngest = 32
+	maxConcurrentUI     = 20
+	maxConcurrentPublic = 12
+)
 
 const httpTimeout = 5 * time.Second
 
-var sem64 = make(chan struct{}, maxConcurrent)
+func (s *Server) semFor(r *http.Request) chan struct{} {
+	switch r.URL.Path {
+	case "/api/v1/batches", "/v1/logs":
+		return s.semIngest
+	case "/api/experimental/skeleton/batches":
+		if s.hasLocal {
+			return s.semIngest
+		}
+		return s.semPublic
+	case "/investigate", "/investigate/search", "/investigate/detail", "/investigate/live",
+		"/admin/sources", "/admin/diagnostics", "/logout":
+		return s.semUI
+	default:
+		return s.semPublic
+	}
+}
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -37,24 +55,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	select {
-	case sem64 <- struct{}{}:
-		defer func() { <-sem64 }()
-	default:
-		if r.Method == http.MethodPost && r.URL.Path == "/api/experimental/skeleton/batches" {
+	if sem := s.semFor(r); sem != nil {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		default:
+			if r.Method == http.MethodPost && r.URL.Path == "/api/experimental/skeleton/batches" && s.hasLocal {
+				w.Header().Set("Retry-After", "5")
+				skeletonError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
+				return
+			}
 			w.Header().Set("Retry-After", "5")
-			skeletonError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
+			if strings.HasPrefix(r.URL.Path, "/investigate") {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				w.Write([]byte(busyPage))
+				return
+			}
+			safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
 			return
 		}
-		w.Header().Set("Retry-After", "5")
-		if strings.HasPrefix(r.URL.Path, "/investigate") {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write([]byte(busyPage))
-			return
-		}
-		safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
-		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), httpTimeout)
@@ -90,7 +110,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.detailPOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/investigate/live":
 		s.livePOST(w, r)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/skeleton/batches":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/skeleton/batches" && s.hasLocal:
 		s.ingest(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/batches":
 		s.nativeIngest(w, r)

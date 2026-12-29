@@ -11,16 +11,25 @@ import (
 	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
+const (
+	maxAdminRenderedSources = 256
+	maxAdminRenderedTokens  = 200
+)
+
 type adminView struct {
-	CSRF        string
-	WorkspaceID string
-	Subject     string
-	Sources     []sqlite.SourceRecord
-	Tokens      []sqlite.SourceToken
-	Notice      string
-	MintedToken string
-	MintedID    string
-	MintedSrc   string
+	CSRF             string
+	WorkspaceID      string
+	Subject          string
+	Sources          []sqlite.SourceRecord
+	Tokens           []sqlite.SourceToken
+	TotalSources     int
+	TotalTokens      int
+	SourcesTruncated bool
+	TokensTruncated  bool
+	Notice           string
+	MintedToken      string
+	MintedID         string
+	MintedSrc        string
 }
 
 func (s *Server) requireOperator(w http.ResponseWriter, r *http.Request) (sqlite.Session, bool) {
@@ -173,6 +182,10 @@ func (s *Server) writeAdminStoreErr(w http.ResponseWriter, err error) {
 		safeError(w, http.StatusNotFound, "not_found", "Not found", false)
 	case errors.Is(err, sqlite.ErrSourceExists):
 		safeError(w, http.StatusConflict, "batch_conflict", "Source already exists", false)
+	case errors.Is(err, sqlite.ErrSourceLimit):
+		safeError(w, http.StatusConflict, "source_limit", "Source limit reached for workspace", false)
+	case errors.Is(err, sqlite.ErrTokenLimit):
+		safeError(w, http.StatusConflict, "token_limit", "Token limit reached for source", false)
 	case errors.Is(err, sqlite.ErrBusy):
 		w.Header().Set("Retry-After", "5")
 		safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
@@ -193,19 +206,50 @@ func (s *Server) renderAdminSources(w http.ResponseWriter, r *http.Request, sess
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		return
 	}
+	totalSources := len(sources)
+	sourcesTruncated := false
+	if len(sources) > maxAdminRenderedSources {
+		sources = sources[:maxAdminRenderedSources]
+		sourcesTruncated = true
+	}
+	totalTokens := len(tokens)
+	tokensTruncated := false
+	if len(tokens) > maxAdminRenderedTokens {
+		tokens = tokens[:maxAdminRenderedTokens]
+		tokensTruncated = true
+	}
 	v := adminView{
-		CSRF:        sess.CSRF,
-		WorkspaceID: sess.WorkspaceID,
-		Subject:     sess.Subject,
-		Sources:     sources,
-		Tokens:      tokens,
-		Notice:      notice,
-		MintedToken: minted,
-		MintedID:    mintedID,
-		MintedSrc:   mintedSrc,
+		CSRF:             sess.CSRF,
+		WorkspaceID:      sess.WorkspaceID,
+		Subject:          sess.Subject,
+		Sources:          sources,
+		Tokens:           tokens,
+		TotalSources:     totalSources,
+		TotalTokens:      totalTokens,
+		SourcesTruncated: sourcesTruncated,
+		TokensTruncated:  tokensTruncated,
+		Notice:           notice,
+		MintedToken:      minted,
+		MintedID:         mintedID,
+		MintedSrc:        mintedSrc,
 	}
 	var bw boundedWriter
 	if err := tmpl.ExecuteTemplate(&bw, "admin-sources", v); err != nil || bw.overflow {
+		// Preserve the one-time minted token banner if list rendering ever overflows.
+		if minted != "" {
+			v.Sources = nil
+			v.Tokens = nil
+			v.SourcesTruncated = totalSources > 0
+			v.TokensTruncated = totalTokens > 0
+			bw = boundedWriter{}
+			if err2 := tmpl.ExecuteTemplate(&bw, "admin-sources", v); err2 == nil && !bw.overflow {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(status)
+				_, _ = w.Write(bw.Bytes())
+				return
+			}
+		}
 		safeError(w, http.StatusInternalServerError, "internal", "Render failed", false)
 		return
 	}
@@ -216,7 +260,8 @@ func (s *Server) renderAdminSources(w http.ResponseWriter, r *http.Request, sess
 }
 
 func (s *Server) adminDiagnosticsGET(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireOperator(w, r); !ok {
+	sess, ok := s.requireOperator(w, r)
+	if !ok {
 		return
 	}
 	sd, err := s.store.Diagnostics(r.Context())
@@ -224,15 +269,17 @@ func (s *Server) adminDiagnosticsGET(w http.ResponseWriter, r *http.Request) {
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		return
 	}
+	wd := s.wsDiag(sess.WorkspaceID)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ingest_accepted":           s.diag.ingestAccepted.Load(),
-		"ingest_rejected":           s.diag.ingestRejected.Load(),
-		"ingest_deduped":            s.diag.ingestDeduped.Load(),
-		"ingest_rate_limited":       s.diag.ingestRateLimited.Load(),
-		"storage_pressure_rejected": s.diag.storagePressureRejected.Load(),
+		"workspace_id":              sess.WorkspaceID,
+		"ingest_accepted":           wd.ingestAccepted.Load(),
+		"ingest_rejected":           wd.ingestRejected.Load(),
+		"ingest_deduped":            wd.ingestDeduped.Load(),
+		"ingest_rate_limited":       wd.ingestRateLimited.Load(),
+		"storage_pressure_rejected": wd.storagePressureRejected.Load(),
 		"auth_denied":               s.diag.authDenied.Load(),
 		"store":                     sd,
 	})

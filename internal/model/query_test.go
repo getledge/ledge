@@ -190,3 +190,38 @@ func TestRecordTraceSpanJSON(t *testing.T) {
 		t.Fatalf("empty trace_id/span_id must be omitted: %s", b2)
 	}
 }
+
+func TestPredicateTrailingTokensRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		typ  string
+		raw  string
+	}{
+		{"int_trailing_bracket", "integer", "42]"},
+		{"int_trailing_brace", "integer", "42}"},
+		{"int_trailing_num", "integer", "42 43"},
+		{"real_trailing_bracket", "real", "1.5]"},
+		{"real_trailing_brace", "real", "1.5}"},
+		{"real_trailing_num", "real", "1.5 2.5"},
+		{"str_trailing_bracket", "string", `"abc"]`},
+		{"str_trailing_brace", "string", `"abc"}`},
+		{"str_trailing_str", "string", `"abc" "def"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			q := baseQuery()
+			q.Predicates = []Predicate{{
+				Path:  []string{"k"},
+				Op:    "eq",
+				Type:  tc.typ,
+				Value: []byte(tc.raw),
+			}}
+			if err := ValidateQuery(q); err != ErrValidation {
+				t.Fatalf("ValidateQuery(%s, %q): got %v want ErrValidation", tc.typ, tc.raw, err)
+			}
+		})
+	}
+	if _, err := CanonicalAttributes([]byte(`{"a":1}]`)); err != ErrValidation {
+		t.Fatalf("CanonicalAttributes trailing bracket: got %v want ErrValidation", err)
+	}
+}

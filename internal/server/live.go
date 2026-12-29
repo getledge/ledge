@@ -68,9 +68,8 @@ type liveHub struct {
 	m  map[string]map[string]*liveSlot
 }
 
-func (h *liveHub) begin(ws, session, client string, now, pace time.Time, start bool, isAlive func(string) bool) liveBegin {
+func (h *liveHub) begin(ws, session, client string, now, pace time.Time, start bool, checkAlive func(string) (bool, error)) liveBegin {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.m == nil {
 		h.m = map[string]map[string]*liveSlot{}
 	}
@@ -79,17 +78,50 @@ func (h *liveHub) begin(ws, session, client string, now, pace time.Time, start b
 		slots = map[string]*liveSlot{}
 		h.m[ws] = slots
 	}
-	// Drop slots belonging to expired TTLs or revoked/expired sessions while
-	// preserving live slots held by other concurrently active sessions.
+	// Prune expired idle slots and snapshot other non-busy sessions to probe
+	// outside h.mu so SQLite liveness checks never block unrelated workspaces.
+	var candidates []string
+	seenCand := map[string]struct{}{}
 	for id, slot := range slots {
 		if !slot.busy && now.Sub(slot.seen) > liveSlotTTL {
 			delete(slots, id)
 			continue
 		}
-		if slot.session != session && isAlive != nil && !isAlive(slot.session) {
-			delete(slots, id)
+		if !slot.busy && slot.session != session && checkAlive != nil {
+			if _, ok := seenCand[slot.session]; !ok {
+				seenCand[slot.session] = struct{}{}
+				candidates = append(candidates, slot.session)
+			}
 		}
 	}
+
+	if len(candidates) > 0 {
+		h.mu.Unlock()
+		revoked := make(map[string]bool, len(candidates))
+		for _, cand := range candidates {
+			alive, err := checkAlive(cand)
+			// Evict ONLY sessions confirmed revoked/expired (ErrUnauthorized).
+			// Never evict active slots on transient timeout/cancel/storage errors.
+			if !alive && errors.Is(err, sqlite.ErrUnauthorized) {
+				revoked[cand] = true
+			}
+		}
+		h.mu.Lock()
+		if h.m == nil {
+			h.m = map[string]map[string]*liveSlot{}
+		}
+		slots = h.m[ws]
+		if slots == nil {
+			slots = map[string]*liveSlot{}
+			h.m[ws] = slots
+		}
+		for id, slot := range slots {
+			if !slot.busy && (now.Sub(slot.seen) > liveSlotTTL || revoked[slot.session]) {
+				delete(slots, id)
+			}
+		}
+	}
+	defer h.mu.Unlock()
 	slot := slots[client]
 	if slot != nil && slot.session != session {
 		return liveBegin{status: http.StatusTooManyRequests}
@@ -245,8 +277,8 @@ func (s *Server) livePOST(w http.ResponseWriter, r *http.Request) {
 		s.liveFail(w, r, status, code, copyLiveInvalid)
 		return
 	}
-	begun := s.live.begin(sess.WorkspaceID, sess.SessionHash, client, s.now(), paceNow(), intent == "start", func(sh string) bool {
-		return s.isSessionAlive(r.Context(), sh)
+	begun := s.live.begin(sess.WorkspaceID, sess.SessionHash, client, s.now(), paceNow(), intent == "start", func(sh string) (bool, error) {
+		return s.checkSessionAlive(r.Context(), sh)
 	})
 	if begun.status == http.StatusTooManyRequests {
 		w.Header().Set("Retry-After", "5")
@@ -288,22 +320,30 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request, sess sqlite.S
 		s.writeLiveStoreErr(w, r, err)
 		return 0
 	}
-	v := s.blankView(r, sess)
-	v.LiveReceived = strconv.FormatInt(cur.ReceivedAt, 10)
-	v.LiveIngest = strconv.FormatInt(cur.IngestID, 10)
-	v.LiveAsOf = strconv.FormatInt(asOf, 10)
-	v.LiveCaught = true
-	v.Generation = gen
-	v.Sequence = "1"
 	if r.Header.Get("HX-Request") != "true" {
+		v := s.blankView(r, sess)
+		v.LiveReceived = strconv.FormatInt(cur.ReceivedAt, 10)
+		v.LiveIngest = strconv.FormatInt(cur.IngestID, 10)
+		v.LiveAsOf = strconv.FormatInt(asOf, 10)
+		v.LiveCaught = true
+		v.Generation = gen
+		v.Sequence = "1"
 		v.LiveStatus = copyLiveNoJS
 		v.LiveState = "off"
 		v.Status = copyLiveNoJS
 		s.render(w, r, "page", v, http.StatusOK)
 		return asOf
 	}
-	v.LiveStatus = copyLiveOn
-	v.LiveState = "receiving"
+	v := view{
+		LiveReceived: strconv.FormatInt(cur.ReceivedAt, 10),
+		LiveIngest:   strconv.FormatInt(cur.IngestID, 10),
+		LiveAsOf:     strconv.FormatInt(asOf, 10),
+		LiveCaught:   true,
+		LiveStatus:   copyLiveOn,
+		LiveState:    "receiving",
+		Generation:   gen,
+		Sequence:     "1",
+	}
 	s.writeLive(w, r, "live-ack", v, http.StatusOK)
 	return asOf
 }
@@ -318,24 +358,37 @@ func (s *Server) livePoll(w http.ResponseWriter, r *http.Request, sess sqlite.Se
 		s.writeLiveGap(w, r, sess, page)
 		return false, 0
 	}
-	v := s.blankView(r, sess)
-	v.Rows = page.Rows
-	v.LiveReceived = strconv.FormatInt(page.Cursor.ReceivedAt, 10)
-	v.LiveIngest = strconv.FormatInt(page.Cursor.IngestID, 10)
-	v.LiveAsOf = strconv.FormatInt(page.AsOf, 10)
-	v.LiveCaught = page.CaughtUp
-	v.LiveIdle = page.Idle
-	v.LiveState = "receiving"
-	v.LiveStatus = copyLiveOn
-	v.Generation = gen
-	v.Sequence = "1"
-	s.attachCatalog(r, sess.WorkspaceID, &v)
 	if r.Header.Get("HX-Request") != "true" {
-		v.Status = copyLiveNoJS
+		v := s.blankView(r, sess)
+		v.Rows = page.Rows
+		v.LiveReceived = strconv.FormatInt(page.Cursor.ReceivedAt, 10)
+		v.LiveIngest = strconv.FormatInt(page.Cursor.IngestID, 10)
+		v.LiveAsOf = strconv.FormatInt(page.AsOf, 10)
+		v.LiveCaught = page.CaughtUp
+		v.LiveIdle = page.Idle
+		v.LiveState = "receiving"
 		v.LiveStatus = copyLiveNoJS
+		v.Status = copyLiveNoJS
+		v.Generation = gen
+		v.Sequence = "1"
 		v.SuppressResults = true
 		s.render(w, r, "page", v, http.StatusOK)
 		return !page.CaughtUp, page.AsOf
+	}
+	v := view{
+		Rows:         page.Rows,
+		LiveReceived: strconv.FormatInt(page.Cursor.ReceivedAt, 10),
+		LiveIngest:   strconv.FormatInt(page.Cursor.IngestID, 10),
+		LiveAsOf:     strconv.FormatInt(page.AsOf, 10),
+		LiveCaught:   page.CaughtUp,
+		LiveIdle:     page.Idle,
+		LiveState:    "receiving",
+		LiveStatus:   copyLiveOn,
+		Generation:   gen,
+		Sequence:     "1",
+	}
+	if len(page.Rows) > 0 {
+		s.attachSources(r, sess.WorkspaceID, &v)
 	}
 	s.writeLive(w, r, "live-batch", v, http.StatusOK)
 	return !page.CaughtUp, page.AsOf

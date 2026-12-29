@@ -46,15 +46,8 @@ for(var i=0;i<all.length;i++)all[i].value="";
 }
 }
 
-function clearProtected(){
-var region=resultsEl();
-if(region)region.innerHTML="";
-var d=doc.getElementById("detail-region");
-if(d)d.innerHTML="";
-var st=statusEl();
-if(st)st.textContent="";
-var f=main?main.querySelector("form"):null;
-if(f){
+function clearFormFields(f){
+if(!f)return;
 clearNamed(f,"csrf");
 clearNamed(f,"source");
 clearNamed(f,"from");
@@ -66,6 +59,43 @@ clearNamed(f,"path");
 clearNamed(f,"pval");
 clearNamed(f,"view");
 clearNamed(f,"cursor");
+if(f.querySelectorAll){
+var lf=f.querySelectorAll(".live-filter");
+for(var j=lf.length-1;j>=0;j--){
+lf[j].value="";
+if(lf[j].remove)lf[j].remove();
+}
+}
+}
+
+function clearProtected(){
+var region=resultsEl();
+if(region)region.innerHTML="";
+var d=doc.getElementById("detail-region");
+if(d)d.innerHTML="";
+var st=statusEl();
+if(st)st.textContent="";
+var forms=[];
+if(main&&main.querySelectorAll){
+var mf=main.querySelectorAll("form");
+for(var i=0;i<mf.length;i++)forms.push(mf[i]);
+}else if(main&&main.querySelector){
+var first=main.querySelector("form");
+if(first)forms.push(first);
+}
+if(doc.querySelectorAll){
+var df=doc.querySelectorAll("form");
+for(var k=0;k<df.length;k++){
+if(forms.indexOf(df[k])===-1)forms.push(df[k]);
+}
+}
+for(var m=0;m<forms.length;m++)clearFormFields(forms[m]);
+if(doc.querySelectorAll){
+var lf=doc.querySelectorAll(".live-filter");
+for(var n=lf.length-1;n>=0;n--){
+lf[n].value="";
+if(lf[n].remove)lf[n].remove();
+}
 }
 }
 

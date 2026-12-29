@@ -21,6 +21,13 @@ var (
 )
 
 func (s *Store) Commit(ctx context.Context, scope model.Scope, b model.Batch) (model.Receipt, error) {
+	return s.CommitWithToken(ctx, scope, "", b, 1)
+}
+
+// CommitWithToken admits one legacy skeleton batch with scheduler byte
+// accounting, workspace/source fairness key, and in-writer-tx token revocation
+// recheck when tokenHash is non-empty.
+func (s *Store) CommitWithToken(ctx context.Context, scope model.Scope, tokenHash string, b model.Batch, payloadBytes int) (model.Receipt, error) {
 	var receipt model.Receipt
 	if scope.WorkspaceID == "" || scope.SourceID == "" {
 		return receipt, ErrStorage
@@ -28,14 +35,17 @@ func (s *Store) Commit(ctx context.Context, scope model.Scope, b model.Batch) (m
 	if b.Version != model.SkeletonVersion || len(b.Events) != 1 {
 		return receipt, ErrStorage
 	}
+	if payloadBytes < 1 {
+		payloadBytes = 1
+	}
 	if err := s.checkIngestAllowed(); err != nil {
 		return receipt, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	err := s.submit(ctx, scope.SourceID, 1, classIngest, func(ctx context.Context) error {
+	err := s.submit(ctx, scope.WorkspaceID+"/"+scope.SourceID, payloadBytes, classIngest, func(ctx context.Context) error {
 		var err error
-		receipt, err = s.commitSkeleton(ctx, scope, b)
+		receipt, err = s.commitSkeleton(ctx, scope, tokenHash, b)
 		return err
 	})
 	if err != nil {
@@ -45,7 +55,7 @@ func (s *Store) Commit(ctx context.Context, scope model.Scope, b model.Batch) (m
 	return receipt, nil
 }
 
-func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, b model.Batch) (model.Receipt, error) {
+func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, tokenHash string, b model.Batch) (model.Receipt, error) {
 	var receipt model.Receipt
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -55,6 +65,36 @@ func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, b model.B
 		return receipt, ErrStorage
 	}
 	defer tx.Rollback()
+
+	var sources int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sources WHERE workspace_id=? AND source_id=? AND revoked_at IS NULL`,
+		scope.WorkspaceID, scope.SourceID,
+	).Scan(&sources); err != nil {
+		return receipt, ErrStorage
+	}
+	if sources != 1 {
+		if tokenHash != "" {
+			return receipt, ErrUnauthorized
+		}
+		return receipt, ErrStorage
+	}
+	if tokenHash != "" {
+		authNow := s.authNow().UTC().UnixMicro()
+		var tokCount int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM source_tokens
+			 WHERE workspace_id=? AND source_id=? AND token_hash=?
+			   AND revoked_at IS NULL
+			   AND (expires_at IS NULL OR expires_at > ?)`,
+			scope.WorkspaceID, scope.SourceID, tokenHash, authNow,
+		).Scan(&tokCount); err != nil {
+			return receipt, ErrStorage
+		}
+		if tokCount != 1 {
+			return receipt, ErrUnauthorized
+		}
+	}
 
 	e := b.Events[0]
 	var exists int

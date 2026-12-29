@@ -2,20 +2,24 @@
 <header class="topbar">
 <div class="topbar-inner">
 <div class="topbar-left">
+<div class="brand-wrap">
+<span class="brand-mark" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3 2.5H6V10.5H13.5V13.5H3V2.5Z" fill="#fff"/><rect x="8" y="6" width="5.5" height="2.4" rx="1" fill="#b7dcff"/></svg></span>
 <h1><a class="brand" href="/investigate">Ledge</a></h1>
+</div>
 <nav class="topnav" aria-label="Primary">
-<a href="/investigate">Investigate</a>
-<a href="/errors">Errors</a>
-{{if .IsOperator}}<a href="/admin/sources">Sources</a>{{end}}
+<a class="nav-item{{if eq .ActiveNav "investigate"}} nav-active{{end}}" href="/investigate">Investigate</a>
+<a class="nav-item{{if eq .ActiveNav "errors"}} nav-active{{end}}" href="/errors">Errors</a>
+{{if .IsOperator}}<a class="nav-item{{if eq .ActiveNav "sources"}} nav-active{{end}}" href="/admin/sources">Sources</a>{{end}}
 </nav>
 </div>
 <div class="topbar-right">
+<span class="pill nav-engine">SQLite WAL/FULL · FTS5 · Single-Node</span>
 {{if .WorkspaceID}}<span class="badge nav-ws" title="Workspace">{{.WorkspaceID}}</span>{{end}}
-{{if .Role}}<span class="badge nav-role" title="Role">{{.Role}}</span>{{end}}
+{{if .Role}}<span class="badge nav-role" title="Role"><span class="dot dot-ok" aria-hidden="true"></span>{{.Role}}</span>{{end}}
 {{if .CSRF}}
 <form class="logout-form" method="POST" action="/logout">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
-<button type="submit" id="btn-logout">Log out</button>
+<button type="submit" id="btn-logout" class="btn-secondary logout-btn">Log out</button>
 </form>
 {{end}}
 </div>
@@ -41,7 +45,9 @@
 {{template "topbar" .}}
 <main id="investigation" tabindex="-1" hx-sync="#investigation:replace">
 <div class="layout">
+<aside class="sidebar">
 {{template "filters" .}}
+</aside>
 <div class="content">
 {{template "results-body" .}}
 {{template "detail-body" .}}
@@ -59,19 +65,24 @@
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <input type="hidden" name="generation" value="{{.Generation}}">
 <input type="hidden" name="sequence" value="{{.Sequence}}">
-<fieldset>
+<fieldset class="filter-fieldset">
 <legend>Investigate</legend>
 {{if and .SourcesOK (not .Sources)}}
+<div class="empty-sources-box">
 <p>No sources yet</p>
 {{if .IsOperator}}<p><a href="/admin/sources">Register source</a></p>{{else}}<p>Ask a workspace operator to register a source.</p>{{end}}
+</div>
 {{end}}
-<label for="source-select">Sources</label>
-<select id="source-select" name="source" multiple{{if eq .Focus "source"}} autofocus{{end}}>
+<div class="field-group">
+<label class="side-label" for="source-select">Sources</label>
+<select id="source-select" class="source-multiselect" name="source" multiple size="4"{{if eq .Focus "source"}} autofocus{{end}}>
 {{range .Sources}}
 <option value="{{.ID}}"{{if hasSource $.Query.Sources .ID}} selected{{end}}>{{.Service}} ({{.Environment}})</option>
 {{end}}
 </select>
-<label for="time-select">Time</label>
+</div>
+<div class="field-group">
+<label class="side-label" for="time-select">Time range (UTC)</label>
 <select id="time-select" name="preset">
 <option value="5m"{{if eq $.Preset "5m"}} selected{{end}}>5m</option>
 <option value="15m"{{if eq $.Preset "15m"}} selected{{end}}>15m</option>
@@ -79,11 +90,19 @@
 <option value="24h"{{if eq $.Preset "24h"}} selected{{end}}>24h</option>
 <option value="custom"{{if eq $.Preset "custom"}} selected{{end}}>Custom</option>
 </select>
-<label for="f-from">From (UTC)</label>
-<input type="text" id="f-from" name="from" value="{{.Query.From}}">
-<label for="f-to">To (UTC)</label>
-<input type="text" id="f-to" name="to" value="{{.Query.To}}">
-<label for="severity-select">Min severity</label>
+<div class="time-inputs">
+<div>
+<label class="mini-label" for="f-from">From (UTC)</label>
+<input type="text" id="f-from" class="mono-input" name="from" value="{{.Query.From}}">
+</div>
+<div>
+<label class="mini-label" for="f-to">To (UTC)</label>
+<input type="text" id="f-to" class="mono-input" name="to" value="{{.Query.To}}">
+</div>
+</div>
+</div>
+<div class="field-group">
+<label class="side-label" for="severity-select">Min severity</label>
 <select id="severity-select" name="severity">
 <option value="1"{{if eq .Query.MinSeverity 1}} selected{{end}}>TRACE</option>
 <option value="5"{{if eq .Query.MinSeverity 5}} selected{{end}}>DEBUG</option>
@@ -92,23 +111,31 @@
 <option value="17"{{if eq .Query.MinSeverity 17}} selected{{end}}>ERROR</option>
 <option value="21"{{if eq .Query.MinSeverity 21}} selected{{end}}>FATAL</option>
 </select>
-<label for="f-trace-id">Trace ID</label>
-<input type="text" id="f-trace-id" name="trace_id" value="{{.Query.TraceID}}" maxlength="128" autocomplete="off">
+</div>
+<div class="field-group">
+<label class="side-label" for="f-trace-id">Trace ID</label>
+<input type="text" class="mono-input" id="f-trace-id" name="trace_id" value="{{.Query.TraceID}}" maxlength="128" autocomplete="off" placeholder="32-hex trace id">
+</div>
+<div class="field-group">
+<div class="side-title-row"><span class="side-label-inline">Message terms (FTS5)</span><span class="env-tag">{{len .TermFields}} / 8</span></div>
 {{range $i, $t := .TermFields}}
-<div class="pair">
-<label for="msg-term-{{add $i 1}}">Term {{add $i 1}}</label>
-<input type="text" id="msg-term-{{add $i 1}}" name="term" value="{{$t}}" maxlength="128">
-<button type="submit" name="intent" value="remove_term:{{$i}}" id="btn-remove-term-{{add $i 1}}" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">Remove term</button>
+<div class="pair term-row">
+<label class="sr-only" for="msg-term-{{add $i 1}}">Term {{add $i 1}}</label>
+<input type="text" id="msg-term-{{add $i 1}}" class="mono-input" name="term" value="{{$t}}" maxlength="128" placeholder="keyword or phrase">
+<button type="submit" class="btn-secondary btn-compact" name="intent" value="remove_term:{{$i}}" id="btn-remove-term-{{add $i 1}}" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop" title="Remove term">×</button>
 </div>
 {{end}}
 {{if lt (len .TermFields) 8}}
-<button type="submit" name="intent" value="add_term" id="btn-add-term" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">Add term</button>
+<button type="submit" class="btn-ghost btn-full" name="intent" value="add_term" id="btn-add-term" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">+ Add term</button>
 {{end}}
-<p>Predicates: {{len .Query.Predicates}} active</p>
+</div>
+<div class="field-group">
+<div class="side-title-row"><span class="side-label-inline">Attributes</span><span class="env-tag">Predicates: {{len .Query.Predicates}} active</span></div>
 {{range $i, $p := .PredFields}}
-<div class="pair">
-<label for="pred-{{add $i 1}}">Attribute filter {{add $i 1}}</label>
-<input type="text" id="pred-{{add $i 1}}" name="path" value="{{$p.Path}}">
+<div class="pair pred-card">
+<label class="sr-only" for="pred-{{add $i 1}}">Attribute filter {{add $i 1}}</label>
+<input type="text" class="mono-input pred-path" id="pred-{{add $i 1}}" name="path" value="{{$p.Path}}" placeholder="attr.path">
+<div class="pred-meta-row">
 <select name="op" aria-label="Operator {{add $i 1}}">
 <option value="eq"{{if eq $p.Op "eq"}} selected{{end}}>eq</option>
 <option value="neq"{{if eq $p.Op "neq"}} selected{{end}}>neq</option>
@@ -122,21 +149,30 @@
 <option value="boolean"{{if eq $p.Type "boolean"}} selected{{end}}>boolean</option>
 <option value="null"{{if eq $p.Type "null"}} selected{{end}}>null</option>
 </select>
-<input type="text" name="pval" value="{{$p.Value}}" aria-label="Value {{add $i 1}}">
-<button type="submit" name="intent" value="remove_pred:{{$i}}" id="btn-remove-pred-{{add $i 1}}" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">Remove predicate</button>
+</div>
+<div class="pred-val-row">
+<input type="text" class="mono-input" name="pval" value="{{$p.Value}}" aria-label="Value {{add $i 1}}" placeholder="value">
+<button type="submit" class="btn-danger btn-compact" name="intent" value="remove_pred:{{$i}}" id="btn-remove-pred-{{add $i 1}}" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop" title="Remove predicate">×</button>
+</div>
 </div>
 {{end}}
 {{if lt (len .PredFields) 8}}
-<button type="submit" name="intent" value="add_pred" id="btn-add-pred" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">Add attribute filter</button>
+<button type="submit" class="btn-ghost btn-full" name="intent" value="add_pred" id="btn-add-pred" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">+ Add attribute filter</button>
 {{end}}
-<div class="toolbar">
-<button type="submit" id="btn-search" name="intent" value="search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">Search</button>
-<button type="submit" id="btn-clear" name="intent" value="clear">Clear filters</button>
+</div>
+<div class="toolbar filter-actions">
+<button type="submit" id="btn-search" class="btn-primary btn-grow" name="intent" value="search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">Search</button>
+<button type="submit" id="btn-clear" class="btn-secondary" name="intent" value="clear">Clear filters</button>
 </div>
 {{if .IsOperator}}
-<label for="view-name">View name</label>
-<input type="text" id="view-name" name="view" maxlength="32" autocomplete="off">
-<button type="submit" id="btn-save-view" name="intent" value="save_view">Save view</button>
+<div class="side-divider"></div>
+<div class="field-group">
+<label class="side-label" for="view-name">Save current view</label>
+<div class="save-view-row">
+<input type="text" id="view-name" class="mono-input" name="view" maxlength="32" autocomplete="off" placeholder="view-name...">
+<button type="submit" id="btn-save-view" class="btn-secondary btn-compact" name="intent" value="save_view">Save view</button>
+</div>
+</div>
 {{end}}
 </fieldset>
 {{end}}
@@ -156,21 +192,23 @@
 {{define "filters"}}
 {{template "filters-form" .}}
 {{if .Saved}}
-<h2>Saved views</h2>
+<section class="saved-section" aria-label="Saved views">
+<div class="side-title-row"><h2 class="saved-heading">Saved views</h2><span class="env-tag">{{len .Saved}} saved</span></div>
 <ul class="saved">
 {{range .Saved}}
-<li>
-<form method="POST" action="/investigate/search">
+<li class="saved-item">
+<form class="saved-form" method="POST" action="/investigate/search">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <input type="hidden" name="view" value="{{.Name}}">
 <input type="hidden" name="generation" value="{{$.Generation}}">
 <input type="hidden" name="sequence" value="{{$.Sequence}}">
-<button type="submit" name="intent" value="open_view">Open {{.Name}}</button>
-{{if $.IsOperator}}<button type="submit" name="intent" value="delete_view">Delete</button>{{end}}
+<button type="submit" class="btn-secondary saved-open-btn" name="intent" value="open_view">Open {{.Name}}</button>
+{{if $.IsOperator}}<button type="submit" class="btn-danger btn-compact" name="intent" value="delete_view">Delete</button>{{end}}
 </form>
 </li>
 {{end}}
 </ul>
+</section>
 {{end}}
 {{end}}
 

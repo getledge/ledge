@@ -45,11 +45,24 @@ type histogramBucketView struct {
 	Segments []histogramSegment
 }
 
+type histogramXLabel struct {
+	X     int
+	Label string
+}
+
 type histogramView struct {
-	Omitted bool
-	Total   int64
-	Max     int64
-	Buckets []histogramBucketView
+	Omitted    bool
+	Total      int64
+	Max        int64
+	Mid        int64
+	TraceTotal int64
+	DebugTotal int64
+	InfoTotal  int64
+	WarnTotal  int64
+	ErrorTotal int64
+	FatalTotal int64
+	XLabels    []histogramXLabel
+	Buckets    []histogramBucketView
 }
 
 func clampContextArg(n int) int {
@@ -410,19 +423,28 @@ func buildHistogramView(res sqlite.HistogramResult) *histogramView {
 	var maxTotal, grandTotal int64
 	for _, b := range res.Buckets {
 		grandTotal += b.Total
+		hv.TraceTotal += b.Trace
+		hv.DebugTotal += b.Debug
+		hv.InfoTotal += b.Info
+		hv.WarnTotal += b.Warn
+		hv.ErrorTotal += b.Error
+		hv.FatalTotal += b.Fatal
 		if b.Total > maxTotal {
 			maxTotal = b.Total
 		}
 	}
 	hv.Total = grandTotal
 	hv.Max = maxTotal
+	hv.Mid = maxTotal / 2
 
 	const (
-		chartW    = 720
-		topPad    = 8
-		chartH    = 100
+		plotLeft  = 34
+		plotRight = 714
+		topPad    = 10
+		chartH    = 88
 		baselineY = topPad + chartH
 	)
+	chartW := plotRight - plotLeft
 	n := len(res.Buckets)
 	slotW := chartW / n
 	if slotW < 4 {
@@ -448,7 +470,7 @@ func buildHistogramView(res sqlite.HistogramResult) *histogramView {
 
 	hv.Buckets = make([]histogramBucketView, 0, n)
 	for i, b := range res.Buckets {
-		x := i*slotW + gap/2
+		x := plotLeft + i*slotW + gap/2
 		label := formatBucketLabel(b.Start, showSeconds)
 		title := formatBucketTitle(b)
 		bv := histogramBucketView{
@@ -465,12 +487,12 @@ func buildHistogramView(res sqlite.HistogramResult) *histogramView {
 				name  string
 				count int64
 			}{
-				{"hist-fatal", "FATAL", b.Fatal},
-				{"hist-error", "ERROR", b.Error},
-				{"hist-warn", "WARN", b.Warn},
-				{"hist-info", "INFO", b.Info},
-				{"hist-debug", "DEBUG", b.Debug},
 				{"hist-trace", "TRACE", b.Trace},
+				{"hist-debug", "DEBUG", b.Debug},
+				{"hist-info", "INFO", b.Info},
+				{"hist-warn", "WARN", b.Warn},
+				{"hist-error", "ERROR", b.Error},
+				{"hist-fatal", "FATAL", b.Fatal},
 			}
 			curY := baselineY
 			for _, lv := range levels {
@@ -500,6 +522,24 @@ func buildHistogramView(res sqlite.HistogramResult) *histogramView {
 			}
 		}
 		hv.Buckets = append(hv.Buckets, bv)
+	}
+	if n > 0 {
+		step := n / 5
+		if step < 1 {
+			step = 1
+		}
+		for i := 0; i < n; i += step {
+			cx := plotLeft + i*slotW + slotW/2
+			hv.XLabels = append(hv.XLabels, histogramXLabel{X: cx, Label: hv.Buckets[i].Label})
+		}
+		lastIdx := n - 1
+		if lastIdx > 0 && (len(hv.XLabels) == 0 || hv.XLabels[len(hv.XLabels)-1].Label != hv.Buckets[lastIdx].Label) {
+			cx := plotLeft + lastIdx*slotW + slotW/2
+			if cx > plotRight-24 {
+				cx = plotRight - 24
+			}
+			hv.XLabels = append(hv.XLabels, histogramXLabel{X: cx, Label: hv.Buckets[lastIdx].Label})
+		}
 	}
 	return hv
 }

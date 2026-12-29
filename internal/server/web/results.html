@@ -1,33 +1,47 @@
 {{define "results-body"}}
 <div id="results-region" data-fragment-kind="results" data-generation="{{.Generation}}" data-sequence="{{.Sequence}}"{{if .Detail}} hidden inert{{end}}>
 {{if and (not .SuppressResults) (not .Detail)}}
-<h2 id="results-heading" tabindex="-1"{{if and (eq .Focus "results") (eq .OriginID "")}} autofocus{{end}}>Results</h2>
-{{if .Window}}<p class="window">{{.Window}}</p>{{end}}
 {{if .Histogram}}
-<section class="histogram-box" id="histogram-region" aria-label="Severity volume histogram">
+<section class="card histogram-box" id="histogram-region" aria-label="Severity volume histogram">
 {{if .Histogram.Omitted}}
+<div class="hist-header">
+<span class="hist-title">Log Volume Histogram</span>
 <p class="hist-omitted" id="hist-omitted">Histogram omitted (query range too broad)</p>
+</div>
 {{else if .Histogram.Buckets}}
 <div class="hist-header">
-<span class="hist-title">Volume ({{.Histogram.Total}} events)</span>
+<div class="hist-title-group">
+<span class="hist-title">Log Volume Histogram</span>
+<span class="meta-muted">{{.Histogram.Total}} matched events{{if .Window}} · {{.Window}}{{end}}</span>
+</div>
 <ul class="hist-legend" aria-label="Severity legend">
-<li><span class="hist-swatch sev-trace" aria-hidden="true"></span>TRACE</li>
-<li><span class="hist-swatch sev-debug" aria-hidden="true"></span>DEBUG</li>
-<li><span class="hist-swatch sev-info" aria-hidden="true"></span>INFO</li>
-<li><span class="hist-swatch sev-warn" aria-hidden="true"></span>WARN</li>
-<li><span class="hist-swatch sev-error" aria-hidden="true"></span>ERROR</li>
-<li><span class="hist-swatch sev-fatal" aria-hidden="true"></span>FATAL</li>
+{{if gt .Histogram.TraceTotal 0}}<li><span class="hist-swatch sw-trace" aria-hidden="true"></span>TRACE {{.Histogram.TraceTotal}}</li>{{end}}
+{{if gt .Histogram.DebugTotal 0}}<li><span class="hist-swatch sw-debug" aria-hidden="true"></span>DEBUG {{.Histogram.DebugTotal}}</li>{{end}}
+<li><span class="hist-swatch sw-info" aria-hidden="true"></span>INFO {{.Histogram.InfoTotal}}</li>
+<li><span class="hist-swatch sw-warn" aria-hidden="true"></span>WARN {{.Histogram.WarnTotal}}</li>
+<li><span class="hist-swatch sw-error" aria-hidden="true"></span>ERROR {{.Histogram.ErrorTotal}}</li>
+<li><span class="hist-swatch sw-fatal" aria-hidden="true"></span>FATAL {{.Histogram.FatalTotal}}</li>
 </ul>
 </div>
 <svg class="hist-svg" viewBox="0 0 720 120" role="img" aria-label="Severity volume histogram">
-<line class="hist-axis" x1="0" y1="108" x2="720" y2="108"></line>
+<line class="hist-grid" x1="34" y1="10" x2="714" y2="10"></line>
+<line class="hist-grid" x1="34" y1="54" x2="714" y2="54"></line>
+<line class="hist-axis" x1="34" y1="98" x2="714" y2="98"></line>
+<text class="hist-tick-y" x="28" y="13">{{.Histogram.Max}}</text>
+<text class="hist-tick-y" x="28" y="57">{{.Histogram.Mid}}</text>
+<text class="hist-tick-y" x="28" y="101">0</text>
 {{range .Histogram.Buckets}}
 {{range .Segments}}
-<rect class="{{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.Width}}" height="{{.Height}}"><title>{{.Title}}</title></rect>
+<rect class="{{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.Width}}" height="{{.Height}}" rx="1"><title>{{.Title}}</title></rect>
 {{end}}
+{{end}}
+{{range .Histogram.XLabels}}
+<text class="hist-tick-x" x="{{.X}}" y="114">{{.Label}}</text>
 {{end}}
 </svg>
 {{if gt .Histogram.Total 0}}
+<details class="hist-zoom-details">
+<summary>Zoom to time bucket</summary>
 <div class="hist-buckets" aria-label="Zoom to time bucket">
 {{range .Histogram.Buckets}}
 {{if gt .Total 0}}
@@ -54,24 +68,47 @@
 {{end}}
 {{end}}
 </div>
+</details>
 {{end}}
 {{end}}
 </section>
 {{end}}
+<section class="card results-card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h2 id="results-heading" tabindex="-1"{{if and (eq .Focus "results") (eq .OriginID "")}} autofocus{{end}}>Structured Log Events</h2>
+{{if .Rows}}<span class="meta-muted">Showing {{len .Rows}} · newest first</span>{{end}}
+{{if and .Window (not .Histogram)}}<span class="window meta-muted">{{.Window}}</span>{{end}}
+</div>
 <div class="results-toolbar">
 <form class="export-form" data-no-disable="true" method="POST" action="/investigate/export">
 {{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
 <input type="hidden" name="format" value="jsonl">
-<button type="submit" id="btn-export-jsonl">Export JSONL</button>
+<button type="submit" id="btn-export-jsonl" class="btn-secondary btn-xs">Export JSONL</button>
 </form>
 <form class="export-form" data-no-disable="true" method="POST" action="/investigate/export">
 {{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
 <input type="hidden" name="format" value="csv">
-<button type="submit" id="btn-export-csv">Export CSV</button>
+<button type="submit" id="btn-export-csv" class="btn-secondary btn-xs">Export CSV</button>
 </form>
 {{if .CLICommand}}
-<button type="button" id="btn-copy-cli" data-cli-cmd="{{.CLICommand}}">Copy CLI command</button>
+<button type="button" id="btn-copy-cli" class="btn-secondary btn-xs" data-cli-cmd="{{.CLICommand}}">Copy CLI</button>
 {{end}}
+<form method="POST" action="/investigate/search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">
+{{template "context" .}}
+<button type="submit" id="btn-new-search" class="btn-secondary btn-xs" name="intent" value="search">New search</button>
+</form>
+{{if .NextCursor}}
+<form method="POST" action="/investigate/search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="preset" value="{{.Preset}}">
+<input type="hidden" name="cursor" value="{{.NextCursor}}">
+<input type="hidden" name="generation" value="{{.Generation}}">
+<input type="hidden" name="sequence" value="{{.Sequence}}">
+<button type="submit" id="btn-older" class="btn-secondary btn-xs">Older →</button>
+</form>
+{{end}}
+</div>
 </div>
 {{if .CLICommand}}
 <details class="cli-snippet">
@@ -80,41 +117,42 @@
 </details>
 {{end}}
 {{if .Rows}}
+<div class="log-table-head" aria-hidden="true">
+<span>Event Time (UTC)</span>
+<span>Severity</span>
+<span>Source</span>
+<span>Message &amp; Trace</span>
+</div>
 <form id="detail-form" method="POST" action="/investigate/detail" hx-post="/investigate/detail" hx-target="#detail-region" hx-swap="outerHTML" hx-sync="this:drop">
 {{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
 </form>
 <ul class="results log-rows">
 {{range .Rows}}
 <li class="log-row" data-event-id="{{.EventID}}" data-ingest-id="{{.IngestID}}" data-severity="{{.SeverityNumber}}" data-time="{{.EventTime}}" data-source="{{.SourceID}}"{{if .TraceID}} data-trace-id="{{.TraceID}}"{{end}}>
-<time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "2006-01-02 15:04:05"}} UTC</time>
+<time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "15:04:05.000"}}</time>
 <span class="severity {{sevClass .SeverityNumber}}">{{.SeverityText}}</span>
 <span class="source">{{srcLabel $.Sources .SourceID}}</span>
 <span class="message">{{.Message}}</span>
 {{if .TraceID}}<span class="trace-badge" title="{{.TraceID}}">trace:{{shortTrace .TraceID}}</span>{{end}}
-<button type="submit" class="row-action" form="detail-form" name="id" value="{{.IngestID}}" id="event-{{.IngestID}}-open"{{if and (eq $.Focus "results") (eq $.OriginID .IngestID)}} autofocus{{end}}>Open details</button>
+<button type="submit" class="row-action btn-secondary btn-xs" form="detail-form" name="id" value="{{.IngestID}}" id="event-{{.IngestID}}-open"{{if and (eq $.Focus "results") (eq $.OriginID .IngestID)}} autofocus{{end}}>Open details</button>
 </li>
 {{end}}
 </ul>
+<div class="results-footer">
+<span>Keyset-paginated on (event_time, ingest_id)</span>
+{{if .Window}}<span class="meta-muted">{{.Window}}</span>{{end}}
+</div>
 {{else if .NoEvents}}
+<div class="empty-state">
 <p>No events in this window</p>
 {{if and .SourcesOK (not .Sources) .IsOperator}}<p><a href="/admin/sources">Register source</a></p>{{end}}
+</div>
 {{else}}
+<div class="empty-state">
 <p>No matching events</p>
+</div>
 {{end}}
-{{if .NextCursor}}
-<form method="POST" action="/investigate/search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
-<input type="hidden" name="preset" value="{{.Preset}}">
-<input type="hidden" name="cursor" value="{{.NextCursor}}">
-<input type="hidden" name="generation" value="{{.Generation}}">
-<input type="hidden" name="sequence" value="{{.Sequence}}">
-<button type="submit" id="btn-older">Older</button>
-</form>
-{{end}}
-<form method="POST" action="/investigate/search" hx-post="/investigate/search" hx-target="#results-region" hx-swap="outerHTML">
-{{template "context" .}}
-<button type="submit" id="btn-new-search" name="intent" value="search">New search</button>
-</form>
+</section>
 {{end}}
 </div>
 {{end}}

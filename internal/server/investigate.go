@@ -516,6 +516,7 @@ func (s *Server) viewFromQuery(r *http.Request, sess sqlite.Session, f uiForm, q
 		preset = "custom"
 	}
 	v := view{
+		ActiveNav:   "investigate",
 		CSRF:        sess.CSRF,
 		Role:        sess.Role,
 		WorkspaceID: sess.WorkspaceID,

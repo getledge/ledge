@@ -17,6 +17,7 @@ type errorIssueRow struct {
 }
 
 type errorsView struct {
+	ActiveNav      string
 	CSRF           string
 	Role           string
 	WorkspaceID    string
@@ -241,6 +242,7 @@ func (s *Server) writeErrorsUIStoreErr(w http.ResponseWriter, err error) {
 
 func (s *Server) buildErrorsViewBase(r *http.Request, sess sqlite.Session, statusFilter, sourceFilter string, detail *sqlite.ErrorIssueDetail, notice string) errorsView {
 	v := errorsView{
+		ActiveNav:    "errors",
 		CSRF:         sess.CSRF,
 		Role:         sess.Role,
 		WorkspaceID:  sess.WorkspaceID,

@@ -15,6 +15,7 @@ type SavedView struct {
 	Name        string
 	Preset      string
 	MinSeverity int
+	TraceID     string
 	Sources     []string
 	Terms       []string
 	Predicates  []model.Predicate
@@ -64,7 +65,7 @@ func (s *Store) ListViews(ctx context.Context, workspace string) ([]SavedView, e
 	}
 	var out []SavedView
 	err := s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
-		rows, err := conn.QueryContext(ctx, `SELECT name, preset, min_severity, sources, terms, predicates
+		rows, err := conn.QueryContext(ctx, `SELECT name, preset, min_severity, sources, terms, predicates, trace_id
 			FROM saved_views WHERE workspace_id = ? ORDER BY name`, workspace)
 		if err != nil {
 			return err
@@ -73,7 +74,7 @@ func (s *Store) ListViews(ctx context.Context, workspace string) ([]SavedView, e
 		for rows.Next() {
 			var v SavedView
 			var sources, terms, preds string
-			if err := rows.Scan(&v.Name, &v.Preset, &v.MinSeverity, &sources, &terms, &preds); err != nil {
+			if err := rows.Scan(&v.Name, &v.Preset, &v.MinSeverity, &sources, &terms, &preds, &v.TraceID); err != nil {
 				return err
 			}
 			if err := json.Unmarshal([]byte(sources), &v.Sources); err != nil {
@@ -113,7 +114,7 @@ func (s *Store) SaveView(ctx context.Context, workspace string, v SavedView) err
 	if err != nil {
 		return ErrStorage
 	}
-	return s.SubmitMaintenance(ctx, len(sources)+len(terms)+len(preds), func(ctx context.Context) error {
+	return s.SubmitMaintenance(ctx, len(sources)+len(terms)+len(preds)+len(v.TraceID), func(ctx context.Context) error {
 		var n int
 		if err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM saved_views WHERE workspace_id = ? AND name != ?`, workspace, v.Name).Scan(&n); err != nil {
 			return err
@@ -121,15 +122,16 @@ func (s *Store) SaveView(ctx context.Context, workspace string, v SavedView) err
 		if n >= maxSavedViews {
 			return ErrViewLimit
 		}
-		_, err := s.writer.ExecContext(ctx, `INSERT INTO saved_views(workspace_id, name, preset, min_severity, sources, terms, predicates)
-			VALUES(?,?,?,?,?,?,?)
+		_, err := s.writer.ExecContext(ctx, `INSERT INTO saved_views(workspace_id, name, preset, min_severity, sources, terms, predicates, trace_id)
+			VALUES(?,?,?,?,?,?,?,?)
 			ON CONFLICT(workspace_id, name) DO UPDATE SET
 				preset = excluded.preset,
 				min_severity = excluded.min_severity,
 				sources = excluded.sources,
 				terms = excluded.terms,
-				predicates = excluded.predicates`,
-			workspace, v.Name, v.Preset, v.MinSeverity, string(sources), string(terms), string(preds))
+				predicates = excluded.predicates,
+				trace_id = excluded.trace_id`,
+			workspace, v.Name, v.Preset, v.MinSeverity, string(sources), string(terms), string(preds), v.TraceID)
 		return err
 	})
 }

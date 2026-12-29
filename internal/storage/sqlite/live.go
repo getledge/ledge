@@ -37,12 +37,13 @@ type LiveCursor struct {
 type LiveFilter struct {
 	Sources     []string
 	MinSeverity int
+	TraceID     string
 	Terms       []string
 	Predicates  []model.Predicate
 }
 
 func (f LiveFilter) active() bool {
-	return len(f.Sources) > 0 || len(f.Terms) > 0 || len(f.Predicates) > 0 || f.MinSeverity > 1
+	return len(f.Sources) > 0 || len(f.Terms) > 0 || len(f.Predicates) > 0 || f.MinSeverity > 1 || f.TraceID != ""
 }
 
 // LivePage is one poll. Rows are closed before return. Gap is an explicit
@@ -62,7 +63,7 @@ type LivePage struct {
 }
 
 // liveRowCols is the scanRecord column order. Both keyset arms use it.
-const liveRowCols = `ingest_id, event_id, source_id, event_time, received_at, severity_number, severity_text, message, attributes`
+const liveRowCols = `ingest_id, event_id, source_id, event_time, received_at, severity_number, severity_text, message, attributes, trace_id, span_id`
 
 // liveTailQuery reads the newest retained receipt in the workspace. The
 // index is forced so a plain workspace filter is not planned as a walk of
@@ -300,6 +301,9 @@ func scanLiveRow(rows *sql.Rows) (model.Record, int64, int64, int, error) {
 
 func liveMatch(rec model.Record, filter LiveFilter) bool {
 	if filter.MinSeverity > 1 && rec.SeverityNumber < filter.MinSeverity {
+		return false
+	}
+	if filter.TraceID != "" && rec.TraceID != filter.TraceID {
 		return false
 	}
 	if len(filter.Sources) > 0 {

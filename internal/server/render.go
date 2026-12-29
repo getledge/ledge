@@ -48,6 +48,12 @@ var tmpl = template.Must(template.New("root").Funcs(template.FuncMap{
 		}
 		return false
 	},
+	"shortTrace": func(s string) string {
+		if len(s) > 8 {
+			return s[:8]
+		}
+		return s
+	},
 }).ParseFS(embedFS, "web/*.html"))
 
 type sourceInfo struct {

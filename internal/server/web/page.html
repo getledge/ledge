@@ -68,6 +68,8 @@
 <option value="17"{{if eq .Query.MinSeverity 17}} selected{{end}}>ERROR</option>
 <option value="21"{{if eq .Query.MinSeverity 21}} selected{{end}}>FATAL</option>
 </select>
+<label for="f-trace-id">Trace ID</label>
+<input type="text" id="f-trace-id" name="trace_id" value="{{.Query.TraceID}}" maxlength="128" autocomplete="off">
 {{range $i, $t := .TermFields}}
 <div class="pair">
 <label for="msg-term-{{add $i 1}}">Term {{add $i 1}}</label>

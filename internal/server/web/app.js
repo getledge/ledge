@@ -60,6 +60,7 @@ clearNamed(f,"source");
 clearNamed(f,"from");
 clearNamed(f,"to");
 clearNamed(f,"severity");
+clearNamed(f,"trace_id");
 clearNamed(f,"term");
 clearNamed(f,"path");
 clearNamed(f,"pval");
@@ -541,6 +542,8 @@ if(sel.options[s].selected)add("source",sel.options[s].value);
 var sev=doc.getElementById("severity-select");
 var sevInput=doc.getElementById("live-severity");
 if(sev&&sevInput)sevInput.value=sev.value||"1";
+var trace=doc.getElementById("f-trace-id")||filters.querySelector("input[name=trace_id]");
+if(trace&&trace.value)add("trace_id",trace.value);
 var terms=filters.querySelectorAll("input[name=term]");
 for(var t=0;t<terms.length;t++){if(terms[t].value)add("term",terms[t].value);}
 var paths=filters.querySelectorAll("input[name=path]");

@@ -18,6 +18,9 @@ func resultForm(csrf string, q model.Query) url.Values {
 	v.Set("from", q.From)
 	v.Set("to", q.To)
 	v.Set("severity", itoa(q.MinSeverity))
+	if q.TraceID != "" {
+		v.Set("trace_id", q.TraceID)
+	}
 	for _, t := range q.Terms {
 		v.Add("term", t)
 	}

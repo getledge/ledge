@@ -44,6 +44,9 @@ func ValidateQuery(q Query) error {
 	if q.MinSeverity < 1 || q.MinSeverity > 24 {
 		return ErrValidation
 	}
+	if q.TraceID != "" && !ValidTraceID(q.TraceID) {
+		return ErrValidation
+	}
 	if len(q.Terms) > MaxTerms {
 		return ErrValidation
 	}

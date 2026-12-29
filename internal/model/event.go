@@ -8,6 +8,12 @@ import (
 
 var hexRe = regexp.MustCompile(`^[0-9a-f]+$`)
 
+// ValidTraceID reports whether s is a valid W3C 16-byte lowercase hex trace ID
+// (32 lowercase hex characters, not all zeroes).
+func ValidTraceID(s string) bool {
+	return len(s) == 32 && hexRe.MatchString(s) && s != "00000000000000000000000000000000"
+}
+
 func validateEvent(e *Event, now time.Time) error {
 	if err := validateEventShape(e); err != nil {
 		return err
@@ -42,7 +48,7 @@ func validateEventShape(e *Event) error {
 	}
 
 	if e.TraceID != nil {
-		if len(*e.TraceID) != 32 || !hexRe.MatchString(*e.TraceID) || *e.TraceID == "00000000000000000000000000000000" {
+		if !ValidTraceID(*e.TraceID) {
 			return ErrValidation
 		}
 	}

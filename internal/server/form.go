@@ -52,7 +52,7 @@ func (s *Server) form(w http.ResponseWriter, r *http.Request) (sqlite.Session, b
 
 	allowed := map[string]bool{
 		"csrf": true, "source": true, "from": true, "to": true,
-		"severity": true, "term": true, "id": true, "generation": true,
+		"severity": true, "trace_id": true, "term": true, "id": true, "generation": true,
 		"sequence": true, "origin": true, "cursor": true,
 		"preset": true, "intent": true, "view": true,
 		"path": true, "op": true, "ptype": true, "pval": true,
@@ -114,6 +114,7 @@ func parseQuery(r *http.Request) (model.Query, error) {
 	}
 	q.From = r.PostFormValue("from")
 	q.To = r.PostFormValue("to")
+	q.TraceID = r.PostFormValue("trace_id")
 
 	if sev := r.PostFormValue("severity"); sev != "" {
 		n, err := strconv.Atoi(sev)
@@ -167,6 +168,7 @@ type uiForm struct {
 	From       string
 	To         string
 	Severity   string
+	TraceID    string
 	Terms      []string
 	Preds      []predInput
 	Cursor     string
@@ -184,6 +186,7 @@ func parseUI(r *http.Request) (uiForm, error) {
 		From:       r.PostFormValue("from"),
 		To:         r.PostFormValue("to"),
 		Severity:   r.PostFormValue("severity"),
+		TraceID:    r.PostFormValue("trace_id"),
 		Cursor:     r.PostFormValue("cursor"),
 		ViewName:   r.PostFormValue("view"),
 		Intent:     r.PostFormValue("intent"),

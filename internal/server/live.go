@@ -451,6 +451,7 @@ func (s *Server) liveFilter(f uiForm) (sqlite.LiveFilter, error) {
 		From:        now.Add(-time.Minute).Format(time.RFC3339Nano),
 		To:          now.Add(time.Minute).Format(time.RFC3339Nano),
 		MinSeverity: sev,
+		TraceID:     f.TraceID,
 		Terms:       f.searchTerms(),
 		Predicates:  preds,
 		Limit:       200,
@@ -461,6 +462,7 @@ func (s *Server) liveFilter(f uiForm) (sqlite.LiveFilter, error) {
 	return sqlite.LiveFilter{
 		Sources:     q.Sources,
 		MinSeverity: q.MinSeverity,
+		TraceID:     q.TraceID,
 		Terms:       q.Terms,
 		Predicates:  q.Predicates,
 	}, nil
@@ -529,7 +531,8 @@ func (s *Server) liveAuth(w http.ResponseWriter, r *http.Request) (sqlite.Sessio
 	allowed := map[string]bool{
 		"csrf": true, "intent": true, "client": true, "live_gen": true,
 		"cursor_received": true, "cursor_id": true, "as_of": true, "severity": true,
-		"source": true, "term": true, "path": true, "op": true, "ptype": true, "pval": true,
+		"trace_id": true,
+		"source":   true, "term": true, "path": true, "op": true, "ptype": true, "pval": true,
 	}
 	multi := map[string]bool{
 		"term": true, "source": true, "path": true, "op": true, "ptype": true, "pval": true,

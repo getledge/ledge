@@ -82,6 +82,12 @@ func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err err
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "version", "-version", "--version":
+			if err := runVersionCLI(os.Stdout); err != nil {
+				slog.Error("version probe failed", "err", err.Error())
+				os.Exit(1)
+			}
+			return
 		case "backup":
 			if err := runBackupCLI(os.Args[2:], os.Stdout); err != nil {
 				slog.Error("backup failed", "err", err.Error())
@@ -206,7 +212,9 @@ func runRestoreCLI(args []string, stdout io.Writer) error {
 
 func runServe(args []string) {
 	var cfg cliConfig
+	var showVersion bool
 	fs := flag.NewFlagSet("ledge", flag.ExitOnError)
+	fs.BoolVar(&showVersion, "version", false, "print build and SQLite runtime version JSON and exit")
 	fs.StringVar(&cfg.stateDir, "state", "", "absolute private 0700 state directory outside repo")
 	fs.StringVar(&cfg.listen, "listen", "127.0.0.1:8787", "listen address (non-loopback requires TLS + OIDC)")
 	fs.StringVar(&cfg.origin, "origin", "", "public origin (defaults to http://<listen> on loopback)")
@@ -227,6 +235,12 @@ func runServe(args []string) {
 	fs.Int64Var(&cfg.diskReserveBytes, "disk-reserve-bytes", 100<<20, "minimum free disk bytes before disk guard rejects ingest")
 	fs.Float64Var(&cfg.diskReservePercent, "disk-reserve-percent", 20.0, "minimum free disk percentage before disk guard rejects ingest")
 	_ = fs.Parse(args)
+	if showVersion {
+		if err := runVersionCLI(os.Stdout); err != nil {
+			fatal("version probe")
+		}
+		return
+	}
 
 	isLoopback, useTLS, err := validateStartupConfig(cfg)
 	if err != nil {

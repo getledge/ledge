@@ -34,6 +34,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	endpoint := fs.String("endpoint", "", "Ledge ingest URL; empty disables remote logging")
 	tokenFile := fs.String("token-file", "", "file holding the source write token (never a flag value)")
 	secretFile := fs.String("secret-file", "", "optional file of extra literal values to scrub, one per line")
+	marker := fs.String("marker", "", "optional synthetic marker token included in emitted messages")
 	events := fs.Int("events", 20, "synthetic requests to simulate")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -58,12 +59,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	logger := slog.New(handler).With("component", "demo-worker", "env_label", "staging")
 
 	// 3. Normal slog usage: groups, attributes and context correlation.
+	msg := "synthetic request handled"
+	if *marker != "" {
+		msg = msg + " " + *marker
+	}
 	for i := 0; i < *events; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 		cancel() // a canceled request context does not suppress the log
-		logger.InfoContext(ctx, "synthetic request handled",
+		logger.InfoContext(ctx, msg,
 			slog.Group("request", "id", fmt.Sprintf("req-%04d", i), "route", "/demo"),
-			"duration_ms", 1.25, "status", 200)
+			"duration_ms", 1.25, "status", 200,
+			"password", "never-sent-synthetic-secret")
 	}
 	logger.Warn("synthetic retry scheduled", "attempt", 2)
 

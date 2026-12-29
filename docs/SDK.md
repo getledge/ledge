@@ -1,11 +1,10 @@
-# Go slog SDK integration (Slice 03)
+# Go slog SDK integration (Slices 03–11)
 
 Status: in-repository SDK revision `0.3.0-dev` (`emitter.SDKVersion`) in
-`internal/emitter`. It is importable only from inside this module until a
-later slice publishes a versioned package; the compilable example lives at
+`internal/emitter`; the compilable synthetic service lives at
 [`examples/slogservice`](../examples/slogservice/main.go). All names, endpoints
-and values below are synthetic placeholders. This is not remote-readiness or
-production approval.
+and values below are synthetic placeholders. Remote/TLS production rollout
+requires separate approval (see [READINESS.md](READINESS.md)).
 
 ## What the handler guarantees
 
@@ -72,26 +71,32 @@ err = h.Close(closeCtx); cancel()       // *emitter.DeliveryError reports Unsent
 
 ## Reproduce locally (synthetic)
 
-Prerequisites as in [SLICE02.md](SLICE02.md) (Go 1.27.3, CGO, build tags).
+Prerequisites: `linux/amd64`, Go 1.27.3+ (`GOTOOLCHAIN=local`), `CGO_ENABLED=1`,
+build tags `fts5 sqlite_omit_load_extension`. See [OPERATIONS.md](OPERATIONS.md)
+for reproducible versioned release builds (`scripts/build-release.sh`).
 
 ```bash
 umask 077
 BUILD_DIR=$(mktemp -d); STATE_DIR=$(mktemp -d); chmod 700 "$STATE_DIR"
-CGO_ENABLED=1 go build -tags "fts5 sqlite_omit_load_extension" -o "$BUILD_DIR/ledge" ./cmd/ledge
+scripts/build-release.sh v0.11.0 "$BUILD_DIR"
 go build -o "$BUILD_DIR/slogservice" ./examples/slogservice
 
 # Provision: the server creates a 0600 write.token in STATE_DIR on first start.
-"$BUILD_DIR/ledge" -state "$STATE_DIR" -listen 127.0.0.1:<PORT> &
-"$BUILD_DIR/slogservice" -endpoint http://127.0.0.1:<PORT>/api/experimental/skeleton/batches \
-  -token-file "$STATE_DIR/write.token" -events 20      # prints counters JSON, exit 0
+"$BUILD_DIR/ledge-v0.11.0-linux-amd64" -state "$STATE_DIR" -listen 127.0.0.1:<PORT> &
+"$BUILD_DIR/slogservice" \
+  -endpoint http://127.0.0.1:<PORT>/api/v1/batches \
+  -token-file "$STATE_DIR/write.token" \
+  -marker "<MARKER_TOKEN>" \
+  -events 5      # prints counters JSON, exit 0; strips "password" before enqueue
 
 # Safe disable: omit -endpoint. Local logging continues unchanged.
 "$BUILD_DIR/slogservice" -events 2
 
-# Rotate/revoke (local skeleton): stop the server, write a new 64-hex token to
-# write.token with mode 0600, restart. The old token now gets 401: the SDK stops
-# sending and counts the events as "unauthorized"; restart the app with the new
-# token file to resume. Overlapping rotation is Slice 08 server work.
+# Source token rotation & revocation: operator-only /admin/sources supports
+# one-time token display, overlapping rotation with bounded expiry, and
+# immediate token/source revocation (see docs/AUTH.md). On revocation the old
+# token receives 401, the SDK stops sending and counts events as "unauthorized",
+# while prior local slog output continues unaffected.
 ```
 
 ## Rollout

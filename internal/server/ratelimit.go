@@ -3,6 +3,8 @@ package server
 import (
 	"math"
 	"net"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -38,6 +40,23 @@ func clientIPKey(remoteAddr string) string {
 		return remoteAddr
 	}
 	return "unknown"
+}
+
+// clientIPKeyForRequest returns the rate-limit client IP key. When the server
+// runs behind a trusted loopback TLS reverse proxy (TrustTLSProxy=true) and the
+// direct peer is loopback, a valid X-Real-IP header set by the proxy is used.
+func (s *Server) clientIPKeyForRequest(r *http.Request) string {
+	peer := clientIPKey(r.RemoteAddr)
+	if s.trustTLSProxy {
+		if peerIP := net.ParseIP(peer); peerIP != nil && peerIP.IsLoopback() {
+			if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+				if ip := net.ParseIP(xri); ip != nil {
+					return ip.String()
+				}
+			}
+		}
+	}
+	return peer
 }
 
 func newRateLimiter(ratePerSec float64, burst int) *rateLimiter {

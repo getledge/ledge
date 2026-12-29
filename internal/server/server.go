@@ -27,11 +27,12 @@ type OIDCConfig struct {
 }
 
 // Config configures a Ledge HTTP server. Remote (non-loopback) origins
-// strictly require TLS and OIDC identity; loopback synthetic tokens are
-// forbidden in remote mode.
+// strictly require TLS (directly or via a trusted loopback TLS reverse proxy)
+// and OIDC identity; loopback synthetic tokens are forbidden in remote mode.
 type Config struct {
 	Origin          string
 	TLS             bool
+	TrustTLSProxy   bool
 	ReadToken       string
 	WriteToken      string
 	OIDC            *OIDCConfig
@@ -49,26 +50,27 @@ type diagCounters struct {
 }
 
 type Server struct {
-	store        *sqlite.Store
-	hasLocal     bool
-	readHash     [32]byte
-	writeHash    [32]byte
-	origin       string
-	host         string
-	isHTTPS      bool
-	oidc         *oidcClient
-	limiter      *rateLimiter
-	authLimiter  *rateLimiter
-	apiLimiter   *rateLimiter
-	semIngest    chan struct{}
-	semUI        chan struct{}
-	semPublic    chan struct{}
-	diag         diagCounters
-	diagMu       sync.Mutex
-	wsDiags      map[string]*diagCounters
-	diagOverflow diagCounters
-	mu           sync.Mutex
-	live         liveHub
+	store         *sqlite.Store
+	hasLocal      bool
+	readHash      [32]byte
+	writeHash     [32]byte
+	origin        string
+	host          string
+	isHTTPS       bool
+	trustTLSProxy bool
+	oidc          *oidcClient
+	limiter       *rateLimiter
+	authLimiter   *rateLimiter
+	apiLimiter    *rateLimiter
+	semIngest     chan struct{}
+	semUI         chan struct{}
+	semPublic     chan struct{}
+	diag          diagCounters
+	diagMu        sync.Mutex
+	wsDiags       map[string]*diagCounters
+	diagOverflow  diagCounters
+	mu            sync.Mutex
+	live          liveHub
 }
 
 const maxDiagWorkspaces = 1024
@@ -124,8 +126,24 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 	ip := net.ParseIP(host)
 	isLoopback := ip != nil && ip.IsLoopback()
 
+	if cfg.TrustTLSProxy {
+		if cfg.TLS {
+			return nil, errors.New("TrustTLSProxy cannot be combined with direct TLS")
+		}
+		if !isHTTPS {
+			return nil, errors.New("TrustTLSProxy requires https origin")
+		}
+		if cfg.OIDC == nil {
+			return nil, errors.New("TrustTLSProxy requires OIDC identity")
+		}
+		if cfg.ReadToken != "" || cfg.WriteToken != "" {
+			return nil, errors.New("synthetic loopback tokens forbidden with TrustTLSProxy")
+		}
+	}
+	hasTLS := cfg.TLS || cfg.TrustTLSProxy
+
 	if !isLoopback {
-		if !isHTTPS || !cfg.TLS {
+		if !isHTTPS || !hasTLS {
 			return nil, errors.New("remote mode requires https origin and TLS")
 		}
 		if cfg.OIDC == nil {
@@ -139,7 +157,7 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 			if port == "" {
 				return nil, errors.New("origin must include port")
 			}
-		} else if !cfg.TLS {
+		} else if !hasTLS {
 			return nil, errors.New("https origin requires TLS")
 		}
 	}
@@ -149,6 +167,7 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 	srv.origin = u.String()
 	srv.host = u.Host
 	srv.isHTTPS = isHTTPS
+	srv.trustTLSProxy = cfg.TrustTLSProxy
 
 	rate := cfg.RateLimitPerSec
 	if rate <= 0 {

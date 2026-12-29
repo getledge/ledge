@@ -329,7 +329,7 @@ func (s *Server) oidcLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if allowed, waitSec := s.authLimiter.allow("login:"+clientIPKey(r.RemoteAddr), s.store.AuthNow()); !allowed {
+	if allowed, waitSec := s.authLimiter.allow("login:"+s.clientIPKeyForRequest(r), s.store.AuthNow()); !allowed {
 		s.diag.authDenied.Add(1)
 		w.Header().Set("Retry-After", strconv.Itoa(waitSec))
 		safeError(w, http.StatusTooManyRequests, "rate_limited", "Rate limit exceeded", true)
@@ -401,7 +401,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if allowed, waitSec := s.authLimiter.allow("callback:"+clientIPKey(r.RemoteAddr), s.store.AuthNow()); !allowed {
+	if allowed, waitSec := s.authLimiter.allow("callback:"+s.clientIPKeyForRequest(r), s.store.AuthNow()); !allowed {
 		s.diag.authDenied.Add(1)
 		w.Header().Set("Retry-After", strconv.Itoa(waitSec))
 		safeError(w, http.StatusTooManyRequests, "rate_limited", "Rate limit exceeded", true)

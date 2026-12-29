@@ -66,6 +66,50 @@ func TestValidateStartupRemoteGuards(t *testing.T) {
 	if err != nil || isLoop || !useTLS {
 		t.Fatalf("valid remote: loop=%v tls=%v err=%v", isLoop, useTLS, err)
 	}
+
+	// -trust-tls-proxy with loopback + https origin + OIDC succeeds (useTLS stays false).
+	proxyOK := cliConfig{
+		stateDir:      "/tmp/ledge-test",
+		listen:        "127.0.0.1:8092",
+		origin:        "https://logs.example.invalid",
+		trustTLSProxy: true,
+		oidcIssuer:    "https://idp.example.invalid",
+		oidcClientID:  "ledge-client",
+	}
+	isLoop, useTLS, err = validateStartupConfig(proxyOK)
+	if err != nil || !isLoop || useTLS {
+		t.Fatalf("valid trust-tls-proxy: loop=%v tls=%v err=%v", isLoop, useTLS, err)
+	}
+
+	// -trust-tls-proxy must reject non-loopback listen.
+	proxyNonLoop := proxyOK
+	proxyNonLoop.listen = "0.0.0.0:8092"
+	if _, _, err := validateStartupConfig(proxyNonLoop); err == nil {
+		t.Fatal("trust-tls-proxy on non-loopback listen must fail")
+	}
+
+	// -trust-tls-proxy must reject http:// origin.
+	proxyHTTP := proxyOK
+	proxyHTTP.origin = "http://logs.example.invalid"
+	if _, _, err := validateStartupConfig(proxyHTTP); err == nil {
+		t.Fatal("trust-tls-proxy with http origin must fail")
+	}
+
+	// -trust-tls-proxy must reject missing OIDC.
+	proxyNoOIDC := proxyOK
+	proxyNoOIDC.oidcIssuer = ""
+	proxyNoOIDC.oidcClientID = ""
+	if _, _, err := validateStartupConfig(proxyNoOIDC); err == nil {
+		t.Fatal("trust-tls-proxy without OIDC must fail")
+	}
+
+	// -trust-tls-proxy must reject simultaneous -tls-cert/-tls-key.
+	proxyWithCert := proxyOK
+	proxyWithCert.tlsCert = "/etc/ledge/cert.pem"
+	proxyWithCert.tlsKey = "/etc/ledge/key.pem"
+	if _, _, err := validateStartupConfig(proxyWithCert); err == nil {
+		t.Fatal("trust-tls-proxy combined with direct TLS must fail")
+	}
 }
 
 func TestBackupAndRestoreCLISubcommands(t *testing.T) {

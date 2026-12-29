@@ -153,6 +153,8 @@ func (s *Store) ensureAuthSchema(ctx context.Context) error {
 			FOREIGN KEY (workspace_id, source_id) REFERENCES sources(workspace_id, source_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_source_tokens_ws_src ON source_tokens(workspace_id, source_id)`,
+		createAPITokensTableSQL,
+		createAPITokensIndexSQL,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.writer.ExecContext(ctx, stmt); err != nil {

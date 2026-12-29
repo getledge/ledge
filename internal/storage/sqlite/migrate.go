@@ -97,6 +97,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			FOREIGN KEY (workspace_id, source_id) REFERENCES sources(workspace_id, source_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_receipts_expiry ON receipts(replay_until, received_at)`,
+		createAPITokensTableSQL,
+		createAPITokensIndexSQL,
 		`CREATE TABLE IF NOT EXISTS metadata (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL

@@ -419,7 +419,7 @@ async function login(send, session) {
   await ev(send, session, `document.querySelector('input[name=token]').value = ${JSON.stringify(TOKEN)}`);
   await waitIdle(send, session);
   await ev(send, session, `document.querySelector('button[type=submit]').click()`);
-  await waitFn(send, session, `location.pathname === '/investigate' && document.getElementById('btn-search-implicit') ? 'yes' : ''`, 10000);
+  await waitFn(send, session, `location.pathname === '/investigate' && document.getElementById('btn-search-implicit') && typeof htmx !== 'undefined' && document.getElementById('live-client') && document.getElementById('live-client').value !== '' ? 'yes' : ''`, 10000);
 }
 
 async function gapShown(send, session) {

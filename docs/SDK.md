@@ -42,20 +42,30 @@ The endpoint path selects the envelope:
 
 | Endpoint | Envelope | Server support today |
 |---|---|---|
-| `http://127.0.0.1:<PORT>/api/v1/batches` | NATIVE-V1 `version: 1`, <=200 events | Served. Receipt replay is idempotent for 48h; `first_ingest_id`, `last_ingest_id` and `replay_until` are JSON strings |
-| `http://127.0.0.1:<PORT>/api/experimental/skeleton/batches` | Slice 02 skeleton `version: 0`, 1 event | Served by the local skeleton |
+| `https://<PUBLIC_HOST>/api/v1/batches` (optional `:<PORT>`, default `443`) | NATIVE-V1 `version: 1`, <=200 events | Served over TLS >= 1.2 (remote or loopback). Receipt replay is idempotent for 48h; `first_ingest_id`, `last_ingest_id` and `replay_until` are JSON strings |
+| `http://127.0.0.1:<PORT>/api/v1/batches` | NATIVE-V1 `version: 1`, <=200 events | Served on loopback with an explicit port. Receipt replay is idempotent for 48h; `first_ingest_id`, `last_ingest_id` and `replay_until` are JSON strings |
+| `http://127.0.0.1:<PORT>/api/experimental/skeleton/batches` | Slice 02 skeleton `version: 0`, 1 event | Served by the local loopback skeleton only (rejected over `https://`) |
 
-Only loopback `http` URLs with an explicit port are accepted, matching the
-loopback-only server. Remote/TLS endpoints are out of scope for this slice.
+- `https://` endpoints accept any valid non-empty host (DNS hostname or IP
+  literal, optional port defaulting to `443`) on `/api/v1/batches` only, and
+  enforce TLS 1.2+ (`tls.VersionTLS12`). Set optional `Config.TLSConfig` (cloned
+  before use with `MinVersion >= tls.VersionTLS12` enforced) when targeting a
+  private CA.
+- Plaintext `http://` endpoints remain restricted strictly to loopback IP
+  literals with an explicit port.
+- Both schemes reject userinfo, query strings, fragments, opaque URLs, and HTTP
+  redirects (`http.ErrUseLastResponse`, so Bearer tokens are never forwarded
+  across redirects).
 
 ## Integrate
 
 ```go
 h, err := emitter.NewWithConfig(emitter.Config{
-    Endpoint: "<LEDGE_ENDPOINT>",      // operator setting, e.g. http://127.0.0.1:<PORT>/api/v1/batches
-    Token:    tokenFromFile,              // read from a 0600 file outside the repo, never a flag/env literal in source
-    Secrets:  extraLiteralsToScrub,       // optional
-    Level:    slog.LevelInfo,
+    Endpoint:  "<LEDGE_ENDPOINT>",      // e.g. https://<PUBLIC_HOST>/api/v1/batches or http://127.0.0.1:<PORT>/api/v1/batches
+    Token:     tokenFromFile,           // read from a 0600 file outside the repo, never a flag/env literal in source
+    Secrets:   extraLiteralsToScrub,    // optional
+    Level:     slog.LevelInfo,
+    TLSConfig: customTLSConfig,         // optional; cloned and enforced to MinVersion >= tls.VersionTLS12
     OnDiagnostic: func(d emitter.Diagnostic) { /* increment your own metric; must not block */ },
 })
 if err != nil {

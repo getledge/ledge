@@ -203,7 +203,7 @@ func (c *oidcClient) openState(cookieName, rawCookie, wantState string, now time
 	if len(rawCookie) == 0 || len(rawCookie) > maxSealedCookieLen {
 		return "", "", 0, false
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(rawCookie)
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(rawCookie)
 	if err != nil {
 		return "", "", 0, false
 	}

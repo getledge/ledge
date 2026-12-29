@@ -991,10 +991,11 @@ func TestOIDCAndAbuseCasesStateReplayAndTamperedCookie(t *testing.T) {
 	// 1. Tampered cookie must be rejected with 401.
 	state1, nonce1, chal1, redir1, ck1 := startLogin()
 	tampered := []byte(ck1.Value)
-	if tampered[len(tampered)-1] == 'A' {
-		tampered[len(tampered)-1] = 'B'
+	mid := len(tampered) / 2
+	if tampered[mid] == 'A' {
+		tampered[mid] = 'B'
 	} else {
-		tampered[len(tampered)-1] = 'A'
+		tampered[mid] = 'A'
 	}
 	code1 := idp.issueCode("sub_op_a", nonce1, chal1, redir1, "RS256")
 	reqTamper, _ := http.NewRequest(http.MethodGet, origin+"/auth/callback?code="+url.QueryEscape(code1)+"&state="+url.QueryEscape(state1), nil)

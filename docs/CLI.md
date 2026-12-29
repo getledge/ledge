@@ -5,8 +5,9 @@ All examples below use generic synthetic placeholders (`<PUBLIC_HOST>`,
 `src_demo_api`, `ws_demo_a`). Never commit real tokens, hostnames, or
 deployment configuration to version control.
 
-The `ledge` binary runs both the server (`ledge serve [flags]` or legacy bare
-flags like `ledge -state /var/lib/ledge`) and the headless CLI client
+The `ledge` binary runs the server (`ledge serve [flags]` or legacy bare
+flags like `ledge -state /var/lib/ledge`), the journald/stdin log shipper
+(`ledge ship`, see [docs/SHIPPER.md](SHIPPER.md)), and the headless CLI client
 (`query`, `tail`, `detail`, `context`, `sources`, `views`, `diagnostics`,
 `errors`) backed by the `/api/v1/*` JSON API documented in
 [docs/API.md](API.md) and [docs/ERRORS.md](ERRORS.md).
@@ -196,6 +197,23 @@ Lists, inspects, and triages grouped error issues via `/api/v1/errors*` (see
 ledge errors list --token-file /etc/ledge/read.token --status open --format table
 ledge errors show err_0123456789abcdef --token-file /etc/ledge/read.token
 ledge errors resolve err_0123456789abcdef --token-file /etc/ledge/operator-read.token
+```
+
+### `ledge ship`
+
+Tails a `systemd-journald` unit (`--unit <name>`) or newline-delimited logs
+from `--stdin`, enforces pre-transmission redaction and NATIVE-V1 bounds,
+batches events to `POST /api/v1/batches` with 48h idempotent retries, and
+atomically checkpoints the last acknowledged journald `__CURSOR`. See
+[docs/SHIPPER.md](SHIPPER.md) for the full JSON log contract, flags, security
+model, and systemd unit example.
+
+```bash
+ledge ship \
+  --url "https://<PUBLIC_HOST>" \
+  --token-file /etc/ledge/ship-write.token \
+  --unit demo-app.service \
+  --cursor-file /var/lib/ledge-shipper/demo-app.cursor
 ```
 
 ---

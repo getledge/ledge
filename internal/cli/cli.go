@@ -113,7 +113,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func printRootUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: ledge <subcommand> [flags]")
 	fmt.Fprintln(w, "Headless subcommands:   query, tail, detail, context, sources, views, diagnostics, errors")
-	fmt.Fprintln(w, "Server/ops subcommands: serve, backup, restore, version")
+	fmt.Fprintln(w, "Shipping subcommand:    ship")
+	fmt.Fprintln(w, "Server/ops subcommands: serve, backup, restore, setup-owner, version")
 }
 
 func handleFlagParseError(err error, subcmd string, stderr io.Writer) int {

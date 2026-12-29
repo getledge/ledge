@@ -186,6 +186,21 @@ func TestMainCLISubcommandDispatch(t *testing.T) {
 			wantCode: cli.ExitOK,
 			wantOut:  "sqlite_version",
 		},
+		{
+			name:     "ship-help",
+			args:     []string{"ship", "--help"},
+			wantCode: cli.ExitOK,
+		},
+		{
+			name:     "ship-reject-plaintext-token",
+			args:     []string{"ship", "--url", ts.URL, "--token", "bad", "--stdin"},
+			wantCode: cli.ExitUsage,
+		},
+		{
+			name:     "ship-reject-unit-injection",
+			args:     []string{"ship", "--url", ts.URL, "--token-file", tokFile, "--unit", "--bad"},
+			wantCode: cli.ExitUsage,
+		},
 	}
 
 	for _, tc := range cases {
@@ -203,4 +218,26 @@ func TestMainCLISubcommandDispatch(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("ship-stdin-e2e", func(t *testing.T) {
+		writeFile := filepath.Join(dir, "write.token")
+		if err := os.WriteFile(writeFile, []byte(localWrite+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		line := `{"level":"INFO","msg":"ship dispatch test event"}` + "\n"
+		handled, code := dispatchSubcommandWithStdin(
+			ctx,
+			[]string{"ship", "--url", ts.URL, "--token-file", writeFile, "--stdin", "--flush-interval", "50ms"},
+			strings.NewReader(line),
+			&out,
+			&errBuf,
+		)
+		if !handled {
+			t.Fatal("expected ship subcommand to be handled")
+		}
+		if code != cli.ExitOK {
+			t.Fatalf("ship stdin code=%d want 0 (stderr=%s)", code, errBuf.String())
+		}
+	})
 }

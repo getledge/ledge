@@ -21,6 +21,7 @@ import (
 
 	"github.com/scott/ledge/internal/cli"
 	"github.com/scott/ledge/internal/server"
+	"github.com/scott/ledge/internal/ship"
 	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
@@ -107,6 +108,10 @@ func isHeadlessCLISubcommand(cmd string) bool {
 }
 
 func dispatchSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) (handled bool, exitCode int) {
+	return dispatchSubcommandWithStdin(ctx, args, os.Stdin, stdout, stderr)
+}
+
+func dispatchSubcommandWithStdin(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (handled bool, exitCode int) {
 	if len(args) == 0 {
 		return false, 0
 	}
@@ -135,6 +140,8 @@ func dispatchSubcommand(ctx context.Context, args []string, stdout, stderr io.Wr
 			return true, 1
 		}
 		return true, 0
+	case "ship":
+		return true, ship.Run(ctx, args[1:], stdin, stdout, stderr)
 	case "serve":
 		return false, 0
 	default:

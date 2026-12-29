@@ -31,8 +31,10 @@ type apiTokenView struct {
 
 type adminView struct {
 	CSRF                string
+	Role                string
 	WorkspaceID         string
 	Subject             string
+	IsOperator          bool
 	Sources             []sqlite.SourceRecord
 	Tokens              []sqlite.SourceToken
 	APITokens           []apiTokenView
@@ -369,8 +371,10 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 		tokensTruncated = true
 	}
 	v.CSRF = sess.CSRF
+	v.Role = sess.Role
 	v.WorkspaceID = sess.WorkspaceID
 	v.Subject = sess.Subject
+	v.IsOperator = sess.Role == sqlite.RoleOperator
 	v.Sources = sources
 	v.Tokens = tokens
 	v.TotalSources = totalSources

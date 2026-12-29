@@ -355,24 +355,43 @@ func livePred(attrs []byte, p model.Predicate) bool {
 	if p.Op == "missing" {
 		return false
 	}
-	if p.Op != "eq" {
+	if p.Op == "exists" {
+		return true
+	}
+	if p.Op != "eq" && p.Op != "neq" {
 		return false
 	}
+	negate := p.Op == "neq"
 	switch p.Type {
 	case "null":
+		if negate {
+			return false
+		}
 		return cur == nil
 	case "boolean":
 		b, ok := cur.(bool)
 		if !ok {
 			return false
 		}
-		return strconv.FormatBool(b) == strings.TrimSpace(string(p.Value))
+		eq := strconv.FormatBool(b) == strings.TrimSpace(string(p.Value))
+		if negate {
+			return !eq
+		}
+		return eq
 	case "integer":
 		num, ok := cur.(json.Number)
 		if !ok || strings.ContainsAny(num.String(), ".eE") {
 			return false
 		}
-		return num.String() == strings.TrimSpace(string(p.Value))
+		got, err1 := num.Int64()
+		want, err2 := strconv.ParseInt(strings.TrimSpace(string(p.Value)), 10, 64)
+		if err1 != nil || err2 != nil {
+			return false
+		}
+		if negate {
+			return got != want
+		}
+		return got == want
 	case "real":
 		num, ok := cur.(json.Number)
 		if !ok || !strings.ContainsAny(num.String(), ".eE") {
@@ -380,7 +399,13 @@ func livePred(attrs []byte, p model.Predicate) bool {
 		}
 		got, err1 := num.Float64()
 		want, err2 := strconv.ParseFloat(strings.TrimSpace(string(p.Value)), 64)
-		return err1 == nil && err2 == nil && got == want
+		if err1 != nil || err2 != nil {
+			return false
+		}
+		if negate {
+			return got != want
+		}
+		return got == want
 	case "string":
 		s, ok := cur.(string)
 		if !ok {
@@ -389,6 +414,9 @@ func livePred(attrs []byte, p model.Predicate) bool {
 		var want string
 		if err := json.Unmarshal(p.Value, &want); err != nil {
 			return false
+		}
+		if negate {
+			return s != want
 		}
 		return s == want
 	default:

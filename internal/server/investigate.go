@@ -141,6 +141,9 @@ func (s *Server) detailPOST(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, sess, f, http.StatusBadRequest, "invalid_query", copyInvalid)
 		return
 	}
+	if f.Preset == "" && f.From == "" && f.To == "" && f.Cursor == "" {
+		f.Preset = "15m"
+	}
 	q, err := s.queryFor(r, sess, f)
 	if err != nil {
 		s.writeQueryError(w, r, sess, f, err)
@@ -207,6 +210,7 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, sess sqlite.S
 	v.Code = "results"
 	v.Focus = "results"
 	v.OriginID = f.Origin
+	v.SyncFilters = f.Intent == "filter"
 	if len(page.Rows) == 0 {
 		has, herr := s.store.HasRetainedLogs(r.Context(), sess.WorkspaceID)
 		if herr != nil {
@@ -506,12 +510,16 @@ func (s *Server) viewFromQuery(r *http.Request, sess sqlite.Session, f uiForm, q
 		preset = "custom"
 	}
 	v := view{
-		CSRF:       sess.CSRF,
-		Query:      q,
-		Preset:     preset,
-		Generation: f.Generation,
-		Sequence:   f.Sequence,
-		Status:     copyReady,
+		CSRF:        sess.CSRF,
+		Role:        sess.Role,
+		WorkspaceID: sess.WorkspaceID,
+		Subject:     sess.Subject,
+		IsOperator:  sess.Role == sqlite.RoleOperator,
+		Query:       q,
+		Preset:      preset,
+		Generation:  f.Generation,
+		Sequence:    f.Sequence,
+		Status:      copyReady,
 	}
 	if v.Generation == "" {
 		v.Generation = "1"

@@ -608,6 +608,10 @@ func appendPredicate(b *strings.Builder, args *[]any, p model.Predicate) error {
 		b.WriteString(` AND json_type(l.attributes, ?) IS NULL`)
 		*args = append(*args, path)
 		return nil
+	case "exists":
+		b.WriteString(` AND json_type(l.attributes, ?) IS NOT NULL`)
+		*args = append(*args, path)
+		return nil
 	case "eq":
 		switch p.Type {
 		case "null":
@@ -640,6 +644,40 @@ func appendPredicate(b *strings.Builder, args *[]any, p model.Predicate) error {
 				return ErrStorage
 			}
 			b.WriteString(` AND json_type(l.attributes, ?) = 'text' AND json_extract(l.attributes, ?) = ?`)
+			*args = append(*args, path, path, s)
+		default:
+			return ErrStorage
+		}
+		return nil
+	case "neq":
+		switch p.Type {
+		case "boolean":
+			want := "true"
+			if bytesTrim(p.Value) == "true" {
+				want = "false"
+			}
+			b.WriteString(` AND json_type(l.attributes, ?) = ?`)
+			*args = append(*args, path, want)
+		case "integer":
+			n, err := strconv.ParseInt(bytesTrim(p.Value), 10, 64)
+			if err != nil {
+				return ErrStorage
+			}
+			b.WriteString(` AND json_type(l.attributes, ?) = 'integer' AND json_extract(l.attributes, ?) != ?`)
+			*args = append(*args, path, path, n)
+		case "real":
+			f, err := strconv.ParseFloat(bytesTrim(p.Value), 64)
+			if err != nil {
+				return ErrStorage
+			}
+			b.WriteString(` AND json_type(l.attributes, ?) = 'real' AND json_extract(l.attributes, ?) != ?`)
+			*args = append(*args, path, path, f)
+		case "string":
+			var s string
+			if err := jsonUnmarshal(p.Value, &s); err != nil {
+				return ErrStorage
+			}
+			b.WriteString(` AND json_type(l.attributes, ?) = 'text' AND json_extract(l.attributes, ?) != ?`)
 			*args = append(*args, path, path, s)
 		default:
 			return ErrStorage

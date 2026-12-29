@@ -857,3 +857,126 @@ test('admin.js scrubs minted token value and csrf on pagehide and reloads on per
   winListeners.pageshow({ persisted: true });
   assert.strictEqual(reloaded, true);
 });
+
+test('keyboard navigation j/k/Escape and editable target suppression', () => {
+  const env = makeEnv();
+  const docListeners = {};
+  const doc = env.sandbox.document;
+  doc.activeElement = null;
+  doc.addEventListener = (ev, cb) => {
+    (docListeners[ev] = docListeners[ev] || []).push(cb);
+  };
+
+  function makeBtn(id) {
+    const b = {
+      id,
+      tagName: 'BUTTON',
+      isConnected: true,
+      focusCount: 0,
+      focus() {
+        this.focusCount++;
+        doc.activeElement = b;
+      }
+    };
+    env.elements[id] = b;
+    return b;
+  }
+
+  const b1 = makeBtn('event-1-open');
+  const b2 = makeBtn('event-2-open');
+  const b3 = makeBtn('event-3-open');
+  const region = env.elements['results-region'];
+  region.attrs = {};
+  region.setAttribute = (k, v) => { region.attrs[k] = String(v); };
+  region.removeAttribute = (k) => { delete region.attrs[k]; };
+  region.querySelectorAll = (sel) => (sel === 'button[id$="-open"]' ? [b1, b2, b3] : []);
+
+  const detail = env.elements['detail-region'];
+  detail.attrs = {};
+  detail.getAttribute = (k) => (Object.prototype.hasOwnProperty.call(detail.attrs, k) ? detail.attrs[k] : null);
+  detail.innerHTML = '';
+
+  vm.runInNewContext(fs.readFileSync(APP_PATH, 'utf8'), env.sandbox);
+
+  function press(key, opts) {
+    const ev = Object.assign({
+      key,
+      target: { tagName: 'BODY' },
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; }
+    }, opts || {});
+    for (const cb of docListeners.keydown || []) cb(ev);
+    return ev;
+  }
+
+  // j from outside focuses first row, then advances and clamps at last row.
+  assert.strictEqual(press('j').defaultPrevented, true);
+  assert.strictEqual(doc.activeElement, b1);
+  assert.strictEqual(press('j').defaultPrevented, true);
+  assert.strictEqual(doc.activeElement, b2);
+  assert.strictEqual(press('j').defaultPrevented, true);
+  assert.strictEqual(doc.activeElement, b3);
+  assert.strictEqual(press('j').defaultPrevented, true);
+  assert.strictEqual(doc.activeElement, b3);
+
+  // k moves backwards and clamps at first row.
+  assert.strictEqual(press('k').defaultPrevented, true);
+  assert.strictEqual(doc.activeElement, b2);
+  assert.strictEqual(press('k').defaultPrevented, true);
+  assert.strictEqual(doc.activeElement, b1);
+  assert.strictEqual(press('k').defaultPrevented, true);
+  assert.strictEqual(doc.activeElement, b1);
+
+  // Input/textarea/select/contentEditable and modifier keys are suppressed.
+  doc.activeElement = b1;
+  for (const target of [
+    { tagName: 'INPUT' },
+    { tagName: 'TEXTAREA' },
+    { tagName: 'SELECT' },
+    { tagName: 'DIV', isContentEditable: true },
+    { tagName: 'DIV', getAttribute: (k) => (k === 'contenteditable' ? 'true' : null) }
+  ]) {
+    const ev = press('j', { target });
+    assert.strictEqual(ev.defaultPrevented, false);
+    assert.strictEqual(doc.activeElement, b1);
+  }
+  for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+    const ev = press('j', mod);
+    assert.strictEqual(ev.defaultPrevented, false);
+    assert.strictEqual(doc.activeElement, b1);
+  }
+
+  // Escape is a no-op when detail-region is empty.
+  assert.strictEqual(press('Escape').defaultPrevented, false);
+
+  // Escape clears non-empty detail-region, unhides results-region, removes inert, and focuses origin row.
+  detail.innerHTML = '<section class="detail">Event details</section>';
+  detail.attrs['data-origin'] = '2';
+  region.hidden = true;
+  region.setAttribute('inert', '');
+  doc.activeElement = env.elements['detail-heading'];
+
+  // While results-region is hidden, j/k do not move focus into hidden results.
+  assert.strictEqual(press('j').defaultPrevented, false);
+  assert.strictEqual(doc.activeElement, env.elements['detail-heading']);
+
+  const esc = press('Escape');
+  assert.strictEqual(esc.defaultPrevented, true);
+  assert.strictEqual(detail.innerHTML, '');
+  assert.strictEqual(region.hidden, false);
+  assert.strictEqual(region.attrs.inert, undefined);
+  assert.strictEqual(doc.activeElement, b2);
+
+  // Escape without data-origin falls back to active/first row button.
+  detail.innerHTML = '<section class="detail">Live detail</section>';
+  delete detail.attrs['data-origin'];
+  region.hidden = true;
+  doc.activeElement = env.elements['detail-heading'];
+  assert.strictEqual(press('Escape').defaultPrevented, true);
+  assert.strictEqual(detail.innerHTML, '');
+  assert.strictEqual(region.hidden, false);
+  assert.strictEqual(doc.activeElement, b2);
+});

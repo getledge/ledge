@@ -96,6 +96,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runViews(ctx, args[1:], stdout, stderr)
 	case "diagnostics":
 		return runDiagnostics(ctx, args[1:], stdout, stderr)
+	case "errors":
+		return runErrors(ctx, args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printRootUsage(stdout)
 		return ExitOK
@@ -108,8 +110,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func printRootUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: ledge <subcommand> [flags]")
-	fmt.Fprintln(w, "Headless read subcommands: query, tail, detail, sources, views, diagnostics")
-	fmt.Fprintln(w, "Server/ops subcommands:    serve, backup, restore, version")
+	fmt.Fprintln(w, "Headless subcommands:   query, tail, detail, sources, views, diagnostics, errors")
+	fmt.Fprintln(w, "Server/ops subcommands: serve, backup, restore, version")
 }
 
 func handleFlagParseError(err error, subcmd string, stderr io.Writer) int {

@@ -137,6 +137,9 @@ func (s *Store) commitOTLPOnce(ctx context.Context, scope model.Scope, tokenHash
 		if err != nil {
 			return 0, err
 		}
+		if err := maybeTrackEventErrorTx(ctx, tx, scope, id, received, e); err != nil {
+			return 0, err
+		}
 		last = id
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE metadata SET value=? WHERE key='watermark'`, fmt.Sprintf("%d", last)); err != nil {

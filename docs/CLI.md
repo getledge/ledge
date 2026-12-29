@@ -6,9 +6,10 @@ All examples below use generic synthetic placeholders (`<PUBLIC_HOST>`,
 deployment configuration to version control.
 
 The `ledge` binary runs both the server (`ledge serve [flags]` or legacy bare
-flags like `ledge -state /var/lib/ledge`) and the headless read-only CLI
-client (`query`, `tail`, `detail`, `sources`, `views`, `diagnostics`) backed
-by the `/api/v1/*` JSON Read API documented in [docs/API.md](API.md).
+flags like `ledge -state /var/lib/ledge`) and the headless CLI client
+(`query`, `tail`, `detail`, `sources`, `views`, `diagnostics`, `errors`) backed
+by the `/api/v1/*` JSON API documented in [docs/API.md](API.md) and
+[docs/ERRORS.md](ERRORS.md).
 
 ---
 
@@ -154,6 +155,21 @@ tokens receive `403 forbidden` and exit with code `1`).
 ledge diagnostics \
   --url "https://<PUBLIC_HOST>" \
   --token-file /etc/ledge/operator-read.token
+```
+
+### `ledge errors`
+
+Lists, inspects, and triages grouped error issues via `/api/v1/errors*` (see
+[docs/ERRORS.md](ERRORS.md)):
+
+- `ledge errors list [--status open|resolved|ignored|all] [--source <id>] [--limit 50] [--format table|jsonl|json]`
+- `ledge errors show <issue_id> [--format pretty|json]`
+- `ledge errors resolve <issue_id>` / `ignore <issue_id>` / `reopen <issue_id>` (requires `operator_read` token)
+
+```bash
+ledge errors list --token-file /etc/ledge/read.token --status open --format table
+ledge errors show err_0123456789abcdef --token-file /etc/ledge/read.token
+ledge errors resolve err_0123456789abcdef --token-file /etc/ledge/operator-read.token
 ```
 
 ---

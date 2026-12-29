@@ -28,11 +28,13 @@ func (s *Server) semFor(r *http.Request) chan struct{} {
 		}
 		return s.semPublic
 	case "/investigate", "/investigate/search", "/investigate/detail", "/investigate/live",
+		"/errors", "/errors/open", "/errors/resolved", "/errors/ignored", "/errors/all", "/errors/list", "/errors/detail", "/errors/status",
 		"/admin/sources", "/admin/api-tokens/create", "/admin/api-tokens/revoke", "/admin/diagnostics", "/logout",
-		"/api/v1/query", "/api/v1/live/tail", "/api/v1/live/poll", "/api/v1/sources", "/api/v1/views", "/api/v1/diagnostics":
+		"/api/v1/query", "/api/v1/live/tail", "/api/v1/live/poll", "/api/v1/sources", "/api/v1/views", "/api/v1/diagnostics",
+		"/api/v1/errors", "/api/v1/errors/query":
 		return s.semUI
 	default:
-		if strings.HasPrefix(r.URL.Path, "/api/v1/events/") {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/events/") || strings.HasPrefix(r.URL.Path, "/api/v1/errors/") {
 			return s.semUI
 		}
 		return s.semPublic
@@ -70,7 +72,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			w.Header().Set("Retry-After", "5")
-			if strings.HasPrefix(r.URL.Path, "/investigate") {
+			if strings.HasPrefix(r.URL.Path, "/investigate") || strings.HasPrefix(r.URL.Path, "/errors") {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				w.Write([]byte(busyPage))
@@ -118,6 +120,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.detailPOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/investigate/live":
 		s.livePOST(w, r)
+	case r.Method == http.MethodGet && (r.URL.Path == "/errors" || r.URL.Path == "/errors/open"):
+		s.errorsListGET(w, r, "open")
+	case r.Method == http.MethodGet && r.URL.Path == "/errors/resolved":
+		s.errorsListGET(w, r, "resolved")
+	case r.Method == http.MethodGet && r.URL.Path == "/errors/ignored":
+		s.errorsListGET(w, r, "ignored")
+	case r.Method == http.MethodGet && r.URL.Path == "/errors/all":
+		s.errorsListGET(w, r, "all")
+	case r.Method == http.MethodPost && r.URL.Path == "/errors/list":
+		s.errorsListPOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/errors/detail":
+		s.errorsDetailPOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/errors/status":
+		s.errorsStatusPOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/skeleton/batches" && s.hasLocal:
 		s.ingest(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/batches":
@@ -136,6 +152,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.apiViewsGET(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/diagnostics":
 		s.apiDiagnosticsGET(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/errors":
+		s.apiErrorsListGET(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/errors/query":
+		s.apiErrorsQueryPOST(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/errors/"):
+		s.apiErrorDetailGET(w, r)
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/errors/") && strings.HasSuffix(r.URL.Path, "/status"):
+		s.apiErrorStatusPOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/logs":
 		s.otlpIngest(w, r)
 	case r.Method == http.MethodGet && len(r.URL.Path) > 8 && r.URL.Path[:8] == "/assets/":

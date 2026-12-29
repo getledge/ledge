@@ -143,6 +143,9 @@ func (s *Store) ensureSearchSchema(ctx context.Context) error {
 			trace_id TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (workspace_id, name)
 		)`,
+		createErrorIssuesTableSQL,
+		createErrorIssuesWSStatusIndexSQL,
+		createErrorIssuesWSLastSeenIndexSQL,
 		logsImmutableTrigger,
 		`INSERT OR IGNORE INTO metadata(key, value) VALUES('cursor_epoch', '1')`,
 		`INSERT OR IGNORE INTO metadata(key, value) VALUES('receipt_hi', '0')`,

@@ -19,9 +19,11 @@ Authorization: Bearer <API_READ_TOKEN>
 - **Scopes**:
   - `read`: workspace-scoped read access to `/api/v1/query`,
     `/api/v1/events/{id}`, `/api/v1/live/tail`, `/api/v1/live/poll`,
-    `/api/v1/sources`, and `/api/v1/views`. Denied `403 forbidden` on
-    `/api/v1/diagnostics`.
-  - `operator_read`: all `read` endpoints plus `GET /api/v1/diagnostics`.
+    `/api/v1/sources`, `/api/v1/views`, `/api/v1/errors`, `/api/v1/errors/query`,
+    and `/api/v1/errors/{id}`. Denied `403 forbidden` on
+    `/api/v1/diagnostics` and `/api/v1/errors/{id}/status`.
+  - `operator_read`: all `read` endpoints plus `GET /api/v1/diagnostics` and
+    `POST /api/v1/errors/{id}/status`.
 - **Local loopback convenience**: When running in local loopback HTTP mode
   with `read.token`, the server also accepts `read.token` as `ws_demo_a` with
   `operator_read` scope. Loopback tokens are forbidden in remote TLS+OIDC mode.
@@ -275,3 +277,14 @@ Tokens with `read` scope receive `403 forbidden`.
 curl -sS "https://<PUBLIC_HOST>/api/v1/diagnostics" \
   -H "Authorization: Bearer <API_OPERATOR_READ_TOKEN>"
 ```
+
+---
+
+### Error Tracking Endpoints (`/api/v1/errors*`)
+
+See [docs/ERRORS.md](ERRORS.md) for full schemas, fingerprinting rules, and examples:
+
+- `GET /api/v1/errors` (`read`, `operator_read`): list open grouped error issues (`{"issues":[...]}`).
+- `POST /api/v1/errors/query` (`read`, `operator_read`): filter by `{"status":"open|resolved|ignored|all","source_id":"...","limit":50}`.
+- `GET /api/v1/errors/{id}` (`read`, `operator_read`): fetch issue detail, latest retained `sample_event`, and `stacktrace`.
+- `POST /api/v1/errors/{id}/status` (`operator_read` only; `read` receives `403 forbidden`): update status with `{"status":"open|resolved|ignored"}`.

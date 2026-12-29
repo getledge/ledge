@@ -196,6 +196,9 @@ func (s *Store) commitNativeOnce(ctx context.Context, scope model.Scope, tokenHa
 		if err != nil {
 			return nativeResult{}, err
 		}
+		if err := maybeTrackEventErrorTx(ctx, tx, scope, id, received, e); err != nil {
+			return nativeResult{}, err
+		}
 		if i == 0 {
 			first = id
 		}

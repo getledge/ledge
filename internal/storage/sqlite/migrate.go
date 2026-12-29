@@ -99,6 +99,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_receipts_expiry ON receipts(replay_until, received_at)`,
 		createAPITokensTableSQL,
 		createAPITokensIndexSQL,
+		createErrorIssuesTableSQL,
+		createErrorIssuesWSStatusIndexSQL,
+		createErrorIssuesWSLastSeenIndexSQL,
 		`CREATE TABLE IF NOT EXISTS metadata (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL

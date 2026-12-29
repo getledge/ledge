@@ -1,0 +1,81 @@
+{{define "errors-page"}}
+<!DOCTYPE html>
+<html lang="en" hx-history="false" hx-push-url="false" hx-replace-url="false">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin">
+<meta name="htmx-config" content='{"selfRequestsOnly":true,"allowEval":false,"allowScriptTags":false,"reportValidityOfForms":true,"timeout":5000,"historyCacheSize":0,"historyRestoreAsHxRequest":false,"includeIndicatorStyles":false,"attributesToSettle":["class"]}'>
+<title>Ledge - Errors</title>
+<link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/htmx.min.js" defer></script>
+</head>
+<body>
+<a class="skiplink" href="#errors-page">Skip to main content</a>
+{{template "topbar" .}}
+<main id="errors-page" tabindex="-1">
+{{template "errors-main" .}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "errors-main"}}
+<div id="errors-main">
+<div class="errors-header">
+<h2>Error Issues</h2>
+<nav class="error-tabs" aria-label="Issue status">
+<a href="/errors" class="error-tab{{if eq .StatusFilter "open"}} tab-active{{end}}"{{if eq .StatusFilter "open"}} aria-current="page"{{end}}>Open</a>
+<a href="/errors/resolved" class="error-tab{{if eq .StatusFilter "resolved"}} tab-active{{end}}"{{if eq .StatusFilter "resolved"}} aria-current="page"{{end}}>Resolved</a>
+<a href="/errors/ignored" class="error-tab{{if eq .StatusFilter "ignored"}} tab-active{{end}}"{{if eq .StatusFilter "ignored"}} aria-current="page"{{end}}>Ignored</a>
+<a href="/errors/all" class="error-tab{{if eq .StatusFilter "all"}} tab-active{{end}}"{{if eq .StatusFilter "all"}} aria-current="page"{{end}}>All</a>
+</nav>
+{{if .Sources}}
+<form class="error-source-filter" method="POST" action="/errors/list" hx-post="/errors/list" hx-target="#errors-main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="status_filter" value="{{.StatusFilter}}">
+<label for="error-source-select">Source</label>
+<select id="error-source-select" name="source_id">
+<option value=""{{if eq .SourceFilter ""}} selected{{end}}>All sources</option>
+{{range .Sources}}
+<option value="{{.ID}}"{{if eq $.SourceFilter .ID}} selected{{end}}>{{.Service}} ({{.Environment}})</option>
+{{end}}
+</select>
+<button type="submit" id="btn-error-filter">Filter</button>
+</form>
+{{end}}
+</div>
+{{if .Notice}}<p id="errors-notice" role="status" aria-live="polite">{{.Notice}}</p>{{end}}
+{{if .Issues}}
+<ul class="results error-list">
+{{range .Issues}}
+<li class="error-row" data-issue-id="{{.IssueID}}" data-status="{{.Status}}">
+<div class="error-row-top">
+<span class="severity {{sevClass .Severity}}">{{.SeverityLabel}}</span>
+<code class="error-type">{{.ExceptionType}}</code>
+<strong class="error-title">{{.Title}}</strong>
+<span class="badge error-status error-status-{{.Status}}">{{.Status}}</span>
+{{if gt .RegressionCount 0}}<span class="badge error-regressed">Regressed ×{{.RegressionCount}}</span>{{end}}
+</div>
+<div class="error-row-meta">
+<span class="source">{{srcLabel $.Sources .SourceID}}</span>
+<span class="error-culprit">Culprit: <code>{{.Culprit}}</code></span>
+<span class="error-count">Events: <strong>{{.OccurrenceCount}}</strong></span>
+<span class="error-times">First: {{formatUTC .FirstSeen "2006-01-02 15:04:05"}} UTC | Last: {{formatUTC .LastSeen "2006-01-02 15:04:05"}} UTC</span>
+<form class="inline-form" method="POST" action="/errors/detail" hx-post="/errors/detail" hx-target="#error-detail-region" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="issue_id" value="{{.IssueID}}">
+<input type="hidden" name="status_filter" value="{{$.StatusFilter}}">
+<input type="hidden" name="source_id" value="{{$.SourceFilter}}">
+<button type="submit" class="row-action" id="inspect-{{.IssueID}}">Inspect</button>
+</form>
+</div>
+</li>
+{{end}}
+</ul>
+{{else}}
+<p class="no-results">No error issues in this view.</p>
+{{end}}
+{{template "error-detail-body" .}}
+</div>
+{{end}}

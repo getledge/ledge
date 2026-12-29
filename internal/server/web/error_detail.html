@@ -1,0 +1,112 @@
+{{define "error-detail-body"}}
+<div id="error-detail-region" data-issue-id="{{if .Detail}}{{.Detail.Issue.IssueID}}{{end}}">
+{{if .Detail}}
+<section class="detail error-detail" data-issue-id="{{.Detail.Issue.IssueID}}" data-status="{{.Detail.Issue.Status}}">
+<div class="error-detail-head">
+<span class="severity {{sevClass .Detail.Issue.Severity}}">{{.DetailSevLabel}}</span>
+<code class="error-type">{{.Detail.Issue.ExceptionType}}</code>
+<span class="badge error-status error-status-{{.Detail.Issue.Status}}">{{.Detail.Issue.Status}}</span>
+{{if gt .Detail.Issue.RegressionCount 0}}<span class="badge error-regressed">Regressed ×{{.Detail.Issue.RegressionCount}}</span>{{end}}
+</div>
+<h2 id="error-detail-heading" tabindex="-1">{{.Detail.Issue.Title}}</h2>
+<div class="toolbar error-actions">
+<form class="inline-form" method="POST" action="/investigate/search">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="preset" value="custom">
+<input type="hidden" name="from" value="{{.CorrelateFrom}}">
+<input type="hidden" name="to" value="{{.CorrelateTo}}">
+{{if .Detail.Issue.SampleTraceID}}
+<input type="hidden" name="severity" value="1">
+<input type="hidden" name="trace_id" value="{{.Detail.Issue.SampleTraceID}}">
+{{else}}
+<input type="hidden" name="source" value="{{.Detail.Issue.SourceID}}">
+<input type="hidden" name="severity" value="17">
+{{end}}
+<input type="hidden" name="intent" value="search">
+<input type="hidden" name="generation" value="1">
+<input type="hidden" name="sequence" value="1">
+<button type="submit" id="btn-correlated-logs">View correlated logs</button>
+</form>
+{{if .IsOperator}}
+{{if ne .Detail.Issue.Status "resolved"}}
+<form class="inline-form" method="POST" action="/errors/status" hx-post="/errors/status" hx-target="#errors-main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="issue_id" value="{{.Detail.Issue.IssueID}}">
+<input type="hidden" name="status" value="resolved">
+<input type="hidden" name="status_filter" value="{{.StatusFilter}}">
+<input type="hidden" name="source_id" value="{{.SourceFilter}}">
+<button type="submit" id="btn-error-resolve">Resolve</button>
+</form>
+{{end}}
+{{if ne .Detail.Issue.Status "ignored"}}
+<form class="inline-form" method="POST" action="/errors/status" hx-post="/errors/status" hx-target="#errors-main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="issue_id" value="{{.Detail.Issue.IssueID}}">
+<input type="hidden" name="status" value="ignored">
+<input type="hidden" name="status_filter" value="{{.StatusFilter}}">
+<input type="hidden" name="source_id" value="{{.SourceFilter}}">
+<button type="submit" id="btn-error-ignore">Ignore</button>
+</form>
+{{end}}
+{{if ne .Detail.Issue.Status "open"}}
+<form class="inline-form" method="POST" action="/errors/status" hx-post="/errors/status" hx-target="#errors-main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="issue_id" value="{{.Detail.Issue.IssueID}}">
+<input type="hidden" name="status" value="open">
+<input type="hidden" name="status_filter" value="{{.StatusFilter}}">
+<input type="hidden" name="source_id" value="{{.SourceFilter}}">
+<button type="submit" id="btn-error-reopen">Reopen</button>
+</form>
+{{end}}
+{{end}}
+</div>
+<dl class="detail-meta">
+<dt>Issue ID</dt><dd><code>{{.Detail.Issue.IssueID}}</code></dd>
+<dt>Source</dt><dd>{{srcLabel .Sources .Detail.Issue.SourceID}}</dd>
+<dt>Culprit</dt><dd><code>{{.Detail.Issue.Culprit}}</code></dd>
+<dt>Occurrences</dt><dd>{{.Detail.Issue.OccurrenceCount}}</dd>
+<dt>Regressions</dt><dd>{{.Detail.Issue.RegressionCount}}</dd>
+<dt>First seen</dt><dd>{{formatUTC .Detail.Issue.FirstSeen "2006-01-02 15:04:05.000000"}} UTC</dd>
+<dt>Last seen</dt><dd>{{formatUTC .Detail.Issue.LastSeen "2006-01-02 15:04:05.000000"}} UTC</dd>
+{{if .Detail.Issue.ResolvedAt}}<dt>Resolved at</dt><dd>{{formatUTC .Detail.Issue.ResolvedAt "2006-01-02 15:04:05.000000"}} UTC</dd>{{end}}
+<dt>Sample ingest ID</dt><dd><code>{{.Detail.Issue.SampleIngestID}}</code></dd>
+{{if .Detail.Issue.SampleTraceID}}<dt>Sample trace ID</dt><dd><code>{{.Detail.Issue.SampleTraceID}}</code></dd>{{end}}
+<dt>Fingerprint</dt><dd><code>{{.Detail.Issue.Fingerprint}}</code></dd>
+</dl>
+{{if .Detail.Stacktrace}}
+<h3>Stack trace</h3>
+<pre class="error-stacktrace">{{.Detail.Stacktrace}}</pre>
+{{end}}
+{{if .Detail.SampleEvent}}
+<h3>Latest sample event</h3>
+<dl class="detail-meta">
+<dt>Event ID</dt><dd><code>{{.Detail.SampleEvent.EventID}}</code></dd>
+<dt>Event time</dt><dd>{{formatUTC .Detail.SampleEvent.EventTime "2006-01-02 15:04:05.000000"}} UTC</dd>
+<dt>Received</dt><dd>{{formatUTC .Detail.SampleEvent.ReceivedAt "2006-01-02 15:04:05.000000"}} UTC</dd>
+{{if .Detail.SampleEvent.SpanID}}<dt>Span ID</dt><dd><code>{{.Detail.SampleEvent.SpanID}}</code></dd>{{end}}
+</dl>
+<p class="detail-message">{{.Detail.SampleEvent.Message}}</p>
+{{if .Attrs}}
+<h3>Redacted attributes</h3>
+<ul class="attrs">
+{{range .Attrs}}
+<li class="attr d{{.Depth}}">
+<span class="key">{{.Key}}</span>
+{{if .Type}}<span class="badge">{{.Type}}</span>{{end}}
+{{if .Display}}<span class="avalue">{{.Display}}</span>{{end}}
+</li>
+{{end}}
+</ul>
+{{end}}
+<pre class="detail-attrs">{{printf "%s" .Detail.SampleEvent.Attributes}}</pre>
+{{else}}
+<p class="no-results">Sample event is no longer within the retention window.</p>
+{{end}}
+</section>
+{{end}}
+</div>
+{{end}}
+
+{{define "error-detail-fragment"}}
+{{template "error-detail-body" .}}
+{{end}}

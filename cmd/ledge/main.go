@@ -82,7 +82,7 @@ func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err err
 
 func isHeadlessCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "query", "tail", "detail", "sources", "views", "diagnostics":
+	case "query", "tail", "detail", "sources", "views", "diagnostics", "errors":
 		return true
 	default:
 		return false

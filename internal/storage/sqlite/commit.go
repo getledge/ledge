@@ -128,6 +128,9 @@ func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, tokenHash
 	if err != nil {
 		return receipt, ErrStorage
 	}
+	if err := maybeTrackEventErrorTx(ctx, tx, scope, ingestID, now, &e); err != nil {
+		return receipt, ErrStorage
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE metadata SET value=? WHERE key='watermark'`, fmt.Sprintf("%d", ingestID)); err != nil {
 		return receipt, ErrStorage
 	}

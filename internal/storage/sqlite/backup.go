@@ -60,6 +60,7 @@ type BackupSentinels struct {
 	Watermark   int64 `json:"watermark"`
 	Sources     int64 `json:"sources"`
 	Memberships int64 `json:"memberships"`
+	ErrorIssues int64 `json:"error_issues,omitempty"`
 }
 
 // BackupManifest describes one verified encrypted SQLite online snapshot.
@@ -615,6 +616,15 @@ func querySentinels(ctx context.Context, db *sql.DB) (BackupSentinels, error) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memberships`).Scan(&s.Memberships); err != nil {
 		return s, err
 	}
+	var hasErrorIssues int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='error_issues'`).Scan(&hasErrorIssues); err != nil {
+		return s, err
+	}
+	if hasErrorIssues == 1 {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_issues`).Scan(&s.ErrorIssues); err != nil {
+			return s, err
+		}
+	}
 	return s, nil
 }
 
@@ -765,6 +775,9 @@ func RestoreFromBackup(ctx context.Context, cfg RestoreConfig) (RestoreReport, e
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM memberships`).Scan(&gotSentinels.Memberships); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_issues`).Scan(&gotSentinels.ErrorIssues); err != nil {
 			return err
 		}
 		if schemaVer != man.SchemaVersion || gotSentinels != man.Sentinels || gotSentinels.Watermark != man.Watermark {
@@ -1183,6 +1196,7 @@ func readManifestFile(path string) (BackupManifest, [12]byte, error) {
 	if man.SchemaVersion <= 0 || man.Watermark < 0 ||
 		man.Sentinels.Logs < 0 || man.Sentinels.Receipts < 0 ||
 		man.Sentinels.Watermark < 0 || man.Sentinels.Sources < 0 || man.Sentinels.Memberships < 0 ||
+		man.Sentinels.ErrorIssues < 0 ||
 		man.Watermark != man.Sentinels.Watermark {
 		return BackupManifest{}, zeroNonce, fmt.Errorf("%w: invalid manifest metadata", ErrRestoreVerification)
 	}

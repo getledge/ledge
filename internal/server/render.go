@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 //go:embed web/*

@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/model"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 const (
@@ -424,7 +424,7 @@ func (s *Server) liveFail(w http.ResponseWriter, r *http.Request, status int, st
 	if r != nil && r.Header.Get("HX-Request") != "true" && status == http.StatusBadRequest {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
-		w.Write([]byte(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Hearthlog</title></head><body><main id="investigation"><p id="live-status">` + msg + `</p><p>` + copyLiveNoJS + `</p></main></body></html>`))
+		w.Write([]byte(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Ledge</title></head><body><main id="investigation"><p id="live-status">` + msg + `</p><p>` + copyLiveNoJS + `</p></main></body></html>`))
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

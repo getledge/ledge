@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 // nativeServer is a synthetic NATIVE-V1 receiver used only by SDK tests. It

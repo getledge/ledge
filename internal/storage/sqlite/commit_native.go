@@ -10,8 +10,8 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
 	"github.com/mattn/go-sqlite3"
+	"github.com/scott/ledge/internal/model"
 )
 
 const (

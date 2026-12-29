@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/model"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 func newTestApp(t *testing.T, taps ...func([]byte)) (*sqlite.Store, *httptest.Server, string, string, string) {

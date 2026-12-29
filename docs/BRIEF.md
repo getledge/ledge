@@ -1,4 +1,4 @@
-# Hearthlog brief
+# Ledge brief
 
 ## Goal
 A small self-hosted logs-only investigation tool for Go applications: select sources and time, search structured logs, inspect typed attributes, and follow incoming events. Better Stack Telemetry is a workflow reference, not a brand template.

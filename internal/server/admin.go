@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 type adminView struct {

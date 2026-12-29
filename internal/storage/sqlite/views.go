@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 // SavedView is a relative investigation filter set. It stores the preset,

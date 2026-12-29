@@ -10,11 +10,11 @@ import (
 	"net/http"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/model"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
-const sessionCookie = "hl_session"
+const sessionCookie = "ledge_session"
 const sessionTTL = 15 * time.Minute
 
 func (s *Server) readSession(r *http.Request) (sqlite.Session, error) {

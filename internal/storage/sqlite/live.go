@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 const (

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 func resultForm(csrf string, q model.Query) url.Values {

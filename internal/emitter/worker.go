@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 // envelope overhead: {"version":1,"batch_id":"<36>","events":[...]}

@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 // attrNode is one typed attribute row in the detail panel.

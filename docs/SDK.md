@@ -53,7 +53,7 @@ loopback-only server. Remote/TLS endpoints are out of scope for this slice.
 
 ```go
 h, err := emitter.NewWithConfig(emitter.Config{
-    Endpoint: "<HEARTHLOG_ENDPOINT>",      // operator setting, e.g. http://127.0.0.1:<PORT>/api/v1/batches
+    Endpoint: "<LEDGE_ENDPOINT>",      // operator setting, e.g. http://127.0.0.1:<PORT>/api/v1/batches
     Token:    tokenFromFile,              // read from a 0600 file outside the repo, never a flag/env literal in source
     Secrets:  extraLiteralsToScrub,       // optional
     Level:    slog.LevelInfo,
@@ -77,11 +77,11 @@ Prerequisites as in [SLICE02.md](SLICE02.md) (Go 1.27.3, CGO, build tags).
 ```bash
 umask 077
 BUILD_DIR=$(mktemp -d); STATE_DIR=$(mktemp -d); chmod 700 "$STATE_DIR"
-CGO_ENABLED=1 go build -tags "fts5 sqlite_omit_load_extension" -o "$BUILD_DIR/hearthlog" ./cmd/hearthlog
+CGO_ENABLED=1 go build -tags "fts5 sqlite_omit_load_extension" -o "$BUILD_DIR/ledge" ./cmd/ledge
 go build -o "$BUILD_DIR/slogservice" ./examples/slogservice
 
 # Provision: the server creates a 0600 write.token in STATE_DIR on first start.
-"$BUILD_DIR/hearthlog" -state "$STATE_DIR" -listen 127.0.0.1:<PORT> &
+"$BUILD_DIR/ledge" -state "$STATE_DIR" -listen 127.0.0.1:<PORT> &
 "$BUILD_DIR/slogservice" -endpoint http://127.0.0.1:<PORT>/api/experimental/skeleton/batches \
   -token-file "$STATE_DIR/write.token" -events 20      # prints counters JSON, exit 0
 

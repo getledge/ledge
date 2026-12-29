@@ -1,6 +1,6 @@
 # UI Transport Design (Slice 01)
 
-This document specifies the HTTP/htmx transport contract for the Hearthlog investigation interface. It is a Slice 01 design specification only; no implementation or test pass is claimed.
+This document specifies the HTTP/htmx transport contract for the Ledge investigation interface. It is a Slice 01 design specification only; no implementation or test pass is claimed.
 
 ## Routing and Fallback
 

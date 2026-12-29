@@ -167,7 +167,7 @@ func (s *state) diag(d Diagnostic) {
 }
 
 // ErrUndelivered is matched (errors.Is) by DeliveryError when events were lost.
-var ErrUndelivered = errors.New("hearthlog: events not delivered")
+var ErrUndelivered = errors.New("ledge: events not delivered")
 
 // DeliveryError reports a Flush/Close outcome without payload data.
 type DeliveryError struct {
@@ -179,9 +179,9 @@ type DeliveryError struct {
 
 func (e *DeliveryError) Error() string {
 	if e.Deadline != nil {
-		return fmt.Sprintf("hearthlog %s: deadline exceeded with %d unsent events (%d dropped total)", e.Op, e.Unsent, e.Dropped)
+		return fmt.Sprintf("ledge %s: deadline exceeded with %d unsent events (%d dropped total)", e.Op, e.Unsent, e.Dropped)
 	}
-	return fmt.Sprintf("hearthlog %s: %d events dropped since start", e.Op, e.Dropped)
+	return fmt.Sprintf("ledge %s: %d events dropped since start", e.Op, e.Dropped)
 }
 
 // Unwrap lets errors.Is match the context error and ErrUndelivered.

@@ -11,7 +11,7 @@ control.
 | Local synthetic development | Loopback only (`127.0.0.1:<PORT>`) | `http://127.0.0.1:<PORT>` | Local `read.token` / `write.token` (`0600` in `<STATE_DIRECTORY>`) | Allowed on loopback HTTP only |
 | Remote / TLS | Any bind address with TLS | `https://<PUBLIC_HOST>` | Operator-chosen OIDC Authorization Code + PKCE (`S256`) + explicit membership allowlist | Forbidden; startup fails closed |
 
-Starting Hearthlog on a non-loopback address without `-tls-cert`, `-tls-key`,
+Starting Ledge on a non-loopback address without `-tls-cert`, `-tls-key`,
 an `https://` `-origin`, `-oidc-issuer`, and `-oidc-client-id` fails closed
 before opening the listener.
 
@@ -47,7 +47,7 @@ before opening the listener.
   public signup or implicit workspace provisioning.
 - Sessions are stored hashed in SQLite (`sessions`, 15-minute TTL) via the
   bounded writer scheduler (failing closed with `503` under overload) and sent
-  via `hl_session` (`HttpOnly; SameSite=Strict; Secure` on HTTPS). Every
+  via `ledge_session` (`HttpOnly; SameSite=Strict; Secure` on HTTPS). Every
   request re-checks session validity and active membership; revoking a
   membership or calling `POST /logout` immediately invalidates sessions.
 - All state-changing requests (`POST /investigate/*`, `POST /admin/sources`,
@@ -85,7 +85,7 @@ before opening the listener.
 
 - `<STATE_DIRECTORY>` must be an absolute non-symlink directory with mode
   `0700`, owned by the dedicated nonprivileged service user.
-- Database (`hearthlog.db`), WAL (`-wal`), SHM (`-shm`), lock (`.lock`),
+- Database (`ledge.db`), WAL (`-wal`), SHM (`-shm`), lock (`.lock`),
   secret files, and backup snapshots must be mode `0600`.
 - SQLite database files are **not** encrypted by default. Deployments storing
   sensitive operational logs must place `<STATE_DIRECTORY>` on an encrypted

@@ -1,4 +1,4 @@
-# Hearthlog
+# Ledge
 
 A planned self-hosted structured-log investigation tool for Go applications.
 

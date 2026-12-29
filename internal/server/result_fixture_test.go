@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
-	"example.invalid/hearthlog/internal/storage/sqlite"
+	"github.com/scott/ledge/internal/model"
+	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 func seedResultBytes(t *testing.T, store *sqlite.Store, count int, message string) model.Query {

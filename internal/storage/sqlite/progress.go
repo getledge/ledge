@@ -7,10 +7,10 @@ typedef struct sqlite3 sqlite3;
 
 int sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *p);
 
-extern int hearthlogProgressCallback(void *p);
+extern int ledgeProgressCallback(void *p);
 
-static void hearthlogSetProgress(sqlite3 *db, int n, uintptr_t handle) {
-	sqlite3_progress_handler(db, n, hearthlogProgressCallback, (void *)handle);
+static void ledgeSetProgress(sqlite3 *db, int n, uintptr_t handle) {
+	sqlite3_progress_handler(db, n, ledgeProgressCallback, (void *)handle);
 }
 */
 import "C"
@@ -33,7 +33,7 @@ const (
 	maxReaders           = 4
 )
 
-const sqliteDriver = "hearthlog-sqlite"
+const sqliteDriver = "ledge-sqlite"
 
 func init() {
 	sql.Register(sqliteDriver, &sqlite3.SQLiteDriver{
@@ -101,8 +101,8 @@ func storeBudget(p *atomic.Pointer[budgetTable], key uintptr, b *progressBudget)
 	}
 }
 
-//export hearthlogProgressCallback
-func hearthlogProgressCallback(p unsafe.Pointer) C.int {
+//export ledgeProgressCallback
+func ledgeProgressCallback(p unsafe.Pointer) C.int {
 	id := uintptr(p)
 	m := loadTable(&budgetByID)
 	b := m[id]
@@ -130,7 +130,7 @@ func installProgress(c *sqlite3.SQLiteConn) error {
 	b := &progressBudget{}
 	storeBudget(&budgetByID, id, b)
 	storeBudget(&budgetByPtr, uintptr(ptr), b)
-	C.hearthlogSetProgress((*C.sqlite3)(ptr), C.int(vmStepInterval), C.uintptr_t(id))
+	C.ledgeSetProgress((*C.sqlite3)(ptr), C.int(vmStepInterval), C.uintptr_t(id))
 	return nil
 }
 

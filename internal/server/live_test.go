@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 func liveVals(csrf, client, intent, recv, id string) url.Values {

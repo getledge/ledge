@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"example.invalid/hearthlog/internal/model"
+	"github.com/scott/ledge/internal/model"
 )
 
 // The endpoint path selects the envelope. The canonical native route is a

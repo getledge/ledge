@@ -30,6 +30,7 @@ type cliConfig struct {
 	origin             string
 	tlsCert            string
 	tlsKey             string
+	trustTLSProxy      bool
 	oidcIssuer         string
 	oidcClientID       string
 	oidcSecretFile     string
@@ -62,6 +63,20 @@ func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err err
 	useTLS = cfg.tlsCert != "" || cfg.tlsKey != ""
 	if useTLS && (cfg.tlsCert == "" || cfg.tlsKey == "") {
 		return false, false, errors.New("both tls-cert and tls-key are required")
+	}
+	if cfg.trustTLSProxy {
+		if !isLoopback {
+			return false, false, errors.New("-trust-tls-proxy requires a loopback -listen address")
+		}
+		if useTLS {
+			return false, false, errors.New("-trust-tls-proxy cannot be combined with -tls-cert/-tls-key")
+		}
+		if cfg.origin == "" || !strings.HasPrefix(cfg.origin, "https://") {
+			return false, false, errors.New("-trust-tls-proxy requires an https:// -origin")
+		}
+		if cfg.oidcIssuer == "" || cfg.oidcClientID == "" {
+			return false, false, errors.New("-trust-tls-proxy requires OIDC (-oidc-issuer and -oidc-client-id)")
+		}
 	}
 	if !isLoopback {
 		if !useTLS {
@@ -251,6 +266,7 @@ func parseServeFlags(args []string, errHandling flag.ErrorHandling) (cliConfig, 
 	fs.StringVar(&cfg.origin, "origin", "", "public origin (defaults to http://<listen> on loopback)")
 	fs.StringVar(&cfg.tlsCert, "tls-cert", "", "TLS certificate file path")
 	fs.StringVar(&cfg.tlsKey, "tls-key", "", "TLS private key file path")
+	fs.BoolVar(&cfg.trustTLSProxy, "trust-tls-proxy", false, "trust local loopback reverse proxy for TLS termination (requires loopback -listen, https -origin, and OIDC)")
 	fs.StringVar(&cfg.oidcIssuer, "oidc-issuer", "", "OIDC issuer https URL")
 	fs.StringVar(&cfg.oidcClientID, "oidc-client-id", "", "OIDC client ID")
 	fs.StringVar(&cfg.oidcSecretFile, "oidc-client-secret-file", "", "optional 0600 file containing OIDC client secret")
@@ -336,8 +352,9 @@ func runServe(args []string) {
 	store.StartBackgroundMaintenance()
 
 	srvCfg := server.Config{
-		Origin: cfg.origin,
-		TLS:    useTLS,
+		Origin:        cfg.origin,
+		TLS:           useTLS,
+		TrustTLSProxy: cfg.trustTLSProxy,
 	}
 	if srvCfg.Origin == "" {
 		scheme := "http://"
@@ -380,7 +397,7 @@ func runServe(args []string) {
 		}
 	}
 
-	if isLoopback && !useTLS && srvCfg.OIDC == nil {
+	if isLoopback && !useTLS && !cfg.trustTLSProxy && srvCfg.OIDC == nil {
 		readTok, err := loadOrCreateToken(filepath.Join(abs, "read.token"))
 		if err != nil {
 			fatal("read token")

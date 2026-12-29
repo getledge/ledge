@@ -17,12 +17,9 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auth := r.Header.Get("Authorization")
-	if len(auth) < 8 || auth[:7] != "Bearer " {
-		skeletonError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
-		return
-	}
-	if !s.verifyWrite(auth[7:]) {
+	scope, _, ok := s.authenticateWrite(r)
+	if !ok {
+		s.diag.authDenied.Add(1)
 		skeletonError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
 		return
 	}
@@ -51,7 +48,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	receipt, err := s.store.Commit(r.Context(), model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_demo_api"}, batch)
+	receipt, err := s.store.Commit(r.Context(), scope, batch)
 	if err != nil {
 		switch {
 		case errors.Is(err, sqlite.ErrBusy):

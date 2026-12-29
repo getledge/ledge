@@ -10,41 +10,44 @@ import (
 	"strings"
 
 	"example.invalid/hearthlog/internal/model"
+	"example.invalid/hearthlog/internal/storage/sqlite"
 )
 
 var errForm = errors.New("form validation failed")
 
-func (s *Server) form(w http.ResponseWriter, r *http.Request) (string, bool) {
-	csrf, ok := s.readSession(r)
-	if !ok {
-		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
-		return "", false
+func (s *Server) form(w http.ResponseWriter, r *http.Request) (sqlite.Session, bool) {
+	sess, err := s.readSession(r)
+	if err != nil {
+		s.writeSessionErr(w, r, err)
+		return sqlite.Session{}, false
 	}
 
 	if r.Method != http.MethodPost {
 		safeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 
 	if r.Header.Get("Origin") != s.origin {
+		s.diag.authDenied.Add(1)
 		safeError(w, http.StatusForbidden, "forbidden", "Forbidden", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 
 	if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
 		safeError(w, http.StatusUnsupportedMediaType, "unsupported_media", "Unsupported media type", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
 		safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 
-	if subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(csrf)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(sess.CSRF)) != 1 {
+		s.diag.authDenied.Add(1)
 		safeError(w, http.StatusForbidden, "forbidden", "Forbidden", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 
 	allowed := map[string]bool{
@@ -60,47 +63,47 @@ func (s *Server) form(w http.ResponseWriter, r *http.Request) (string, bool) {
 	for k := range r.PostForm {
 		if !allowed[k] {
 			safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-			return "", false
+			return sqlite.Session{}, false
 		}
 	}
 
 	for k, vals := range r.PostForm {
 		if len(vals) > 1 && !multi[k] {
 			safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-			return "", false
+			return sqlite.Session{}, false
 		}
 	}
 	if intent := r.PostFormValue("intent"); intent != "" && !intentRe.MatchString(intent) {
 		safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-		return "", false
+		return sqlite.Session{}, false
 	}
 
 	if g := r.PostFormValue("generation"); g != "" {
 		if n, err := strconv.ParseUint(g, 10, 64); err != nil || g[0] == '0' || g == "0" || n > 1000000000 {
 			safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-			return "", false
+			return sqlite.Session{}, false
 		}
 	}
 	if sq := r.PostFormValue("sequence"); sq != "" {
 		if n, err := strconv.ParseUint(sq, 10, 64); err != nil || sq[0] == '0' || sq == "0" || n > 1000000000 {
 			safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-			return "", false
+			return sqlite.Session{}, false
 		}
 	}
 	if id := r.PostFormValue("id"); id != "" {
 		if n, err := strconv.ParseUint(id, 10, 64); err != nil || id[0] == '0' || id == "0" || n > 9223372036854775807 {
 			safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-			return "", false
+			return sqlite.Session{}, false
 		}
 	}
 	if o := r.PostFormValue("origin"); o != "" {
 		if n, err := strconv.ParseUint(o, 10, 64); err != nil || o[0] == '0' || o == "0" || n > 9223372036854775807 {
 			safeError(w, http.StatusBadRequest, "invalid_query", "Query validation failed", false)
-			return "", false
+			return sqlite.Session{}, false
 		}
 	}
 
-	return csrf, true
+	return sess, true
 }
 
 func parseQuery(r *http.Request) (model.Query, error) {

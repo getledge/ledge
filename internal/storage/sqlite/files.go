@@ -62,3 +62,30 @@ func prepareFile(path string) (*os.File, string, error) {
 	dsn := u.String()
 	return lf, dsn, nil
 }
+
+// enforceSidecarPerms ensures the database file and any existing WAL/SHM/lock
+// sidecars are restricted to owner read/write (0600).
+func enforceSidecarPerms(path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	for _, p := range []string{abs, abs + "-wal", abs + "-shm", abs + ".lock"} {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return ErrOpenFailed
+		}
+		if fi.Mode().Perm() != 0600 {
+			if err := os.Chmod(p, 0600); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

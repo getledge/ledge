@@ -31,6 +31,13 @@ type nativeResult struct {
 // CommitNative admits one native batch onto the single writer and commits it
 // atomically, or returns the stored receipt when the same batch is replayed.
 func (s *Store) CommitNative(ctx context.Context, scope model.Scope, b model.Batch, payloadBytes int) (nativeResult, error) {
+	return s.CommitNativeWithToken(ctx, scope, "", b, payloadBytes)
+}
+
+// CommitNativeWithToken admits one native batch and, when tokenHash is non-empty,
+// re-verifies inside the writer transaction that both the source and token remain
+// unrevoked and unexpired so queued jobs cannot bypass revocation.
+func (s *Store) CommitNativeWithToken(ctx context.Context, scope model.Scope, tokenHash string, b model.Batch, payloadBytes int) (nativeResult, error) {
 	var out nativeResult
 	if scope.WorkspaceID == "" || scope.SourceID == "" || b.Version != model.NativeVersion || len(b.Events) == 0 {
 		return out, ErrStorage
@@ -40,7 +47,7 @@ func (s *Store) CommitNative(ctx context.Context, scope model.Scope, b model.Bat
 	}
 	err := s.submit(ctx, scope.WorkspaceID+"/"+scope.SourceID, payloadBytes, classIngest, func(ctx context.Context) error {
 		var err error
-		out, err = s.commitNativeRetry(ctx, scope, b)
+		out, err = s.commitNativeRetry(ctx, scope, tokenHash, b)
 		return err
 	})
 	if err != nil {
@@ -58,7 +65,7 @@ func (s *Store) SubmitMaintenance(ctx context.Context, payloadBytes int, fn func
 	return s.submit(ctx, "", payloadBytes, classMaint, fn)
 }
 
-func (s *Store) commitNativeRetry(ctx context.Context, scope model.Scope, b model.Batch) (nativeResult, error) {
+func (s *Store) commitNativeRetry(ctx context.Context, scope model.Scope, tokenHash string, b model.Batch) (nativeResult, error) {
 	var last error
 	for attempt := 0; attempt < 8; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -67,11 +74,11 @@ func (s *Store) commitNativeRetry(ctx context.Context, scope model.Scope, b mode
 			}
 			return nativeResult{}, err
 		}
-		res, err := s.commitNativeOnce(ctx, scope, b)
+		res, err := s.commitNativeOnce(ctx, scope, tokenHash, b)
 		if err == nil {
 			return res, nil
 		}
-		if errors.Is(err, errKilled) || errors.Is(err, ErrConflict) || errors.Is(err, model.ErrValidation) {
+		if errors.Is(err, errKilled) || errors.Is(err, ErrConflict) || errors.Is(err, ErrUnauthorized) || errors.Is(err, model.ErrValidation) {
 			return nativeResult{}, err
 		}
 		if !isBusy(err) {
@@ -89,7 +96,7 @@ func (s *Store) commitNativeRetry(ctx context.Context, scope model.Scope, b mode
 	return nativeResult{}, ErrBusy
 }
 
-func (s *Store) commitNativeOnce(ctx context.Context, scope model.Scope, b model.Batch) (nativeResult, error) {
+func (s *Store) commitNativeOnce(ctx context.Context, scope model.Scope, tokenHash string, b model.Batch) (nativeResult, error) {
 	sum, _, err := model.CanonicalDigest(b)
 	if err != nil {
 		return nativeResult{}, ErrStorage
@@ -109,11 +116,33 @@ func (s *Store) commitNativeOnce(ctx context.Context, scope model.Scope, b model
 	}
 
 	var sources int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sources WHERE workspace_id=? AND source_id=?`, scope.WorkspaceID, scope.SourceID).Scan(&sources); err != nil {
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sources WHERE workspace_id=? AND source_id=? AND revoked_at IS NULL`,
+		scope.WorkspaceID, scope.SourceID,
+	).Scan(&sources); err != nil {
 		return nativeResult{}, err
 	}
 	if sources != 1 {
+		if tokenHash != "" {
+			return nativeResult{}, ErrUnauthorized
+		}
 		return nativeResult{}, ErrStorage
+	}
+	if tokenHash != "" {
+		authNow := s.authNow().UTC().UnixMicro()
+		var tokCount int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM source_tokens
+			 WHERE workspace_id=? AND source_id=? AND token_hash=?
+			   AND revoked_at IS NULL
+			   AND (expires_at IS NULL OR expires_at > ?)`,
+			scope.WorkspaceID, scope.SourceID, tokenHash, authNow,
+		).Scan(&tokCount); err != nil {
+			return nativeResult{}, err
+		}
+		if tokCount != 1 {
+			return nativeResult{}, ErrUnauthorized
+		}
 	}
 
 	var gotHash, stored string

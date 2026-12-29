@@ -1,0 +1,87 @@
+{{define "admin-sources"}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin">
+<title>Hearthlog - Sources</title>
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<header>
+<h1>Hearthlog Sources</h1>
+<p class="banner">Workspace: {{.WorkspaceID}} | <a href="/investigate">Investigate</a></p>
+</header>
+<main id="admin-sources">
+{{if .Notice}}<p id="admin-notice" role="status">{{.Notice}}</p>{{end}}
+{{if .MintedToken}}
+<section id="minted-token" class="detail">
+<h2>One-time write token</h2>
+<p>Source: <strong>{{.MintedSrc}}</strong> (Token ID: <code>{{.MintedID}}</code>)</p>
+<pre id="minted-token-value">{{.MintedToken}}</pre>
+</section>
+{{end}}
+<section>
+<h2>Register source</h2>
+<form method="POST" action="/admin/sources">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="action" value="create_source">
+<label for="src-id">Source ID</label>
+<input type="text" id="src-id" name="source_id" required maxlength="64">
+<label for="src-service">Service</label>
+<input type="text" id="src-service" name="service" required maxlength="64">
+<label for="src-env">Environment</label>
+<input type="text" id="src-env" name="environment" required maxlength="64">
+<label for="src-label">Token label</label>
+<input type="text" id="src-label" name="label" maxlength="64">
+<button type="submit">Create source</button>
+</form>
+</section>
+<section>
+<h2>Registered sources</h2>
+<ul class="results">
+{{range .Sources}}
+<li>
+<strong>{{.ID}}</strong> - {{.Service}} ({{.Environment}})
+{{if .RevokedAt}}<span class="badge">revoked</span>{{else}}
+<form method="POST" action="/admin/sources">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="action" value="rotate_token">
+<input type="hidden" name="source_id" value="{{.ID}}">
+<label>Overlap minutes <input type="text" name="overlap_minutes" value="60"></label>
+<button type="submit">Rotate token</button>
+</form>
+<form method="POST" action="/admin/sources">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="action" value="revoke_source">
+<input type="hidden" name="source_id" value="{{.ID}}">
+<button type="submit">Revoke source</button>
+</form>
+{{end}}
+</li>
+{{end}}
+</ul>
+</section>
+<section>
+<h2>Write tokens</h2>
+<ul class="results">
+{{range .Tokens}}
+<li>
+<code>{{.TokenID}}</code> ({{.SourceID}}){{if .Label}} - {{.Label}}{{end}}
+{{if .RevokedAt}}<span class="badge">revoked</span>{{else}}
+<form method="POST" action="/admin/sources">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="action" value="revoke_token">
+<input type="hidden" name="token_id" value="{{.TokenID}}">
+<button type="submit">Revoke token</button>
+</form>
+{{end}}
+</li>
+{{end}}
+</ul>
+</section>
+</main>
+</body>
+</html>
+{{end}}

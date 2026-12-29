@@ -61,17 +61,17 @@ func (s *Server) now() time.Time {
 	return s.store.Now().UTC().Truncate(time.Microsecond)
 }
 
-func demoScope() model.Scope {
-	return model.Scope{WorkspaceID: demoWorkspace}
+func scopeFor(sess sqlite.Session) model.Scope {
+	return model.Scope{WorkspaceID: sess.WorkspaceID}
 }
 
 func (s *Server) investigateGET(w http.ResponseWriter, r *http.Request) {
-	csrf, ok := s.readSession(r)
-	if !ok {
-		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
+	sess, err := s.readSession(r)
+	if err != nil {
+		s.writeSessionErr(w, r, err)
 		return
 	}
-	v := s.blankView(r, csrf)
+	v := s.blankView(r, sess)
 	if len(v.Sources) == 0 {
 		v.Status = "No sources yet"
 	}
@@ -79,91 +79,91 @@ func (s *Server) investigateGET(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) searchPOST(w http.ResponseWriter, r *http.Request) {
-	csrf, ok := s.form(w, r)
+	sess, ok := s.form(w, r)
 	if !ok {
 		return
 	}
 	f, err := parseUI(r)
 	if err != nil {
-		s.fail(w, r, csrf, f, http.StatusBadRequest, "invalid_query", copyInvalid)
+		s.fail(w, r, sess, f, http.StatusBadRequest, "invalid_query", copyInvalid)
 		return
 	}
 	switch {
 	case f.Intent == "clear":
-		v := s.blankView(r, csrf)
+		v := s.blankView(r, sess)
 		s.render(w, r, "page", v, http.StatusOK)
 		return
 	case f.Intent == "add_term":
 		if len(f.Terms) < model.MaxTerms {
 			f.Terms = append(f.Terms, "")
 		}
-		s.renderFiltersForm(w, r, csrf, f, copyReady)
+		s.renderFiltersForm(w, r, sess, f, copyReady)
 		return
 	case strings.HasPrefix(f.Intent, "remove_term:"):
 		if i, ok := intentIndex(f.Intent); ok {
 			f.Terms = dropIndex(f.Terms, i)
 		}
-		s.renderFiltersForm(w, r, csrf, f, copyReady)
+		s.renderFiltersForm(w, r, sess, f, copyReady)
 		return
 	case f.Intent == "add_pred":
 		if len(f.Preds) < model.MaxPredicates {
 			f.Preds = append(f.Preds, predInput{Op: "eq", Type: "string"})
 		}
-		s.renderFiltersForm(w, r, csrf, f, copyReady)
+		s.renderFiltersForm(w, r, sess, f, copyReady)
 		return
 	case strings.HasPrefix(f.Intent, "remove_pred:"):
 		if i, ok := intentIndex(f.Intent); ok {
 			f.Preds = dropPred(f.Preds, i)
 		}
-		s.renderFiltersForm(w, r, csrf, f, copyReady)
+		s.renderFiltersForm(w, r, sess, f, copyReady)
 		return
 	case f.Intent == "delete_view":
-		s.deleteView(w, r, csrf, f)
+		s.deleteView(w, r, sess, f)
 		return
 	case f.Intent == "save_view":
-		s.saveView(w, r, csrf, f)
+		s.saveView(w, r, sess, f)
 		return
 	case f.Intent == "open_view":
-		s.openView(w, r, csrf, f)
+		s.openView(w, r, sess, f)
 		return
 	default:
-		s.runSearch(w, r, csrf, f)
+		s.runSearch(w, r, sess, f)
 	}
 }
 
 func (s *Server) detailPOST(w http.ResponseWriter, r *http.Request) {
-	csrf, ok := s.form(w, r)
+	sess, ok := s.form(w, r)
 	if !ok {
 		return
 	}
 	f, err := parseUI(r)
 	if err != nil || f.ID == "" {
-		s.fail(w, r, csrf, f, http.StatusBadRequest, "invalid_query", copyInvalid)
+		s.fail(w, r, sess, f, http.StatusBadRequest, "invalid_query", copyInvalid)
 		return
 	}
-	q, err := s.queryFor(r, f)
+	q, err := s.queryFor(r, sess, f)
 	if err != nil {
-		s.writeQueryError(w, r, csrf, f, err)
+		s.writeQueryError(w, r, sess, f, err)
 		return
 	}
-	rec, err := s.store.Detail(r.Context(), demoScope(), f.ID)
+	rec, err := s.store.Detail(r.Context(), scopeFor(sess), f.ID)
 	if err != nil {
 		if errors.Is(err, sqlite.ErrRowExpired) {
-			s.fail(w, r, csrf, f, http.StatusNotFound, "row_expired", copyRowExpired)
+			s.fail(w, r, sess, f, http.StatusNotFound, "row_expired", copyRowExpired)
 			return
 		}
 		if errors.Is(err, sqlite.ErrNotFound) {
-			s.fail(w, r, csrf, f, http.StatusNotFound, "not_found", copyNotFound)
+			s.fail(w, r, sess, f, http.StatusNotFound, "not_found", copyNotFound)
 			return
 		}
 		if errors.Is(err, sqlite.ErrQueryTimeout) {
-			s.fail(w, r, csrf, f, http.StatusGatewayTimeout, "query_timeout", copyTimeout)
+			s.fail(w, r, sess, f, http.StatusGatewayTimeout, "query_timeout", copyTimeout)
 			return
 		}
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		return
 	}
-	v := s.viewFromQuery(r, csrf, f, q)
+	v := s.viewFromQuery(r, sess, f, q)
 	v.Detail = &rec
 	v.Attrs = walkAttrs(rec.Attributes)
 	v.PageCursor = f.Cursor
@@ -176,13 +176,13 @@ func (s *Server) detailPOST(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "detail", v, http.StatusOK)
 }
 
-func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, csrf string, f uiForm) {
-	q, err := s.queryFor(r, f)
+func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, sess sqlite.Session, f uiForm) {
+	q, err := s.queryFor(r, sess, f)
 	if err != nil {
-		s.writeQueryError(w, r, csrf, f, err)
+		s.writeQueryError(w, r, sess, f, err)
 		return
 	}
-	page, err := s.store.ReadPage(r.Context(), demoScope(), q)
+	page, err := s.store.ReadPage(r.Context(), scopeFor(sess), q)
 	if err != nil {
 		if errors.Is(err, sqlite.ErrCursorExpired) {
 			// The cursor carried the filters. Put them back so Search can rerun.
@@ -195,10 +195,10 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, csrf string, 
 			f.Preset = "custom"
 			f.Cursor = ""
 		}
-		s.writeQueryError(w, r, csrf, f, err)
+		s.writeQueryError(w, r, sess, f, err)
 		return
 	}
-	v := s.viewFromQuery(r, csrf, f, q)
+	v := s.viewFromQuery(r, sess, f, q)
 	v.Rows = page.Rows
 	v.NextCursor = page.Next
 	v.PageCursor = f.Cursor
@@ -207,7 +207,7 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, csrf string, 
 	v.Focus = "results"
 	v.OriginID = f.Origin
 	if len(page.Rows) == 0 {
-		has, herr := s.store.HasRetainedLogs(r.Context(), demoWorkspace)
+		has, herr := s.store.HasRetainedLogs(r.Context(), sess.WorkspaceID)
 		if herr != nil {
 			safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 			return
@@ -222,9 +222,9 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, csrf string, 
 	s.render(w, r, "results", v, http.StatusOK)
 }
 
-func (s *Server) queryFor(r *http.Request, f uiForm) (model.Query, error) {
+func (s *Server) queryFor(r *http.Request, sess sqlite.Session, f uiForm) (model.Query, error) {
 	if f.cursorOnly() {
-		return s.store.FiltersFromCursor(r.Context(), demoScope(), f.Cursor)
+		return s.store.FiltersFromCursor(r.Context(), scopeFor(sess), f.Cursor)
 	}
 	return s.queryFromForm(f)
 }
@@ -268,30 +268,31 @@ func (s *Server) queryFromForm(f uiForm) (model.Query, error) {
 	return q, nil
 }
 
-func (s *Server) writeQueryError(w http.ResponseWriter, r *http.Request, csrf string, f uiForm, err error) {
+func (s *Server) writeQueryError(w http.ResponseWriter, r *http.Request, sess sqlite.Session, f uiForm, err error) {
 	switch {
 	case errors.Is(err, model.ErrUnsupportedPath):
-		s.fail(w, r, csrf, f, http.StatusBadRequest, "unsupported_path", copyUnsupported)
+		s.fail(w, r, sess, f, http.StatusBadRequest, "unsupported_path", copyUnsupported)
 	case errors.Is(err, sqlite.ErrTooBroad):
-		s.fail(w, r, csrf, f, http.StatusUnprocessableEntity, "query_too_broad", copyTooBroad)
+		s.fail(w, r, sess, f, http.StatusUnprocessableEntity, "query_too_broad", copyTooBroad)
 	case errors.Is(err, sqlite.ErrQueryTimeout):
-		s.fail(w, r, csrf, f, http.StatusGatewayTimeout, "query_timeout", copyTimeout)
+		s.fail(w, r, sess, f, http.StatusGatewayTimeout, "query_timeout", copyTimeout)
 	case errors.Is(err, sqlite.ErrCursorExpired):
 		f.Cursor = ""
-		s.fail(w, r, csrf, f, http.StatusGone, "cursor_expired", copyExpired)
+		s.fail(w, r, sess, f, http.StatusGone, "cursor_expired", copyExpired)
 	case errors.Is(err, sqlite.ErrCursorScope):
+		s.diag.authDenied.Add(1)
 		safeError(w, http.StatusForbidden, "forbidden", "Forbidden", false)
 	case errors.Is(err, sqlite.ErrCursorInvalid), errors.Is(err, model.ErrValidation), errors.Is(err, errForm):
 		f.Cursor = ""
-		s.fail(w, r, csrf, f, http.StatusBadRequest, "invalid_query", copyInvalid)
+		s.fail(w, r, sess, f, http.StatusBadRequest, "invalid_query", copyInvalid)
 	default:
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 	}
 }
 
-func (s *Server) fail(w http.ResponseWriter, r *http.Request, csrf string, f uiForm, status int, code, msg string) {
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, sess sqlite.Session, f uiForm, status int, code, msg string) {
 	w.Header().Set("X-Notice", code)
-	v := s.viewFromForm(r, csrf, f)
+	v := s.viewFromForm(r, sess, f)
 	v.Status = msg
 	v.Code = code
 	v.Focus = "status"
@@ -314,37 +315,37 @@ func writeStatusFragment(w http.ResponseWriter, v view, status int) {
 	_ = tmpl.ExecuteTemplate(w, "status", v)
 }
 
-func (s *Server) renderEditor(w http.ResponseWriter, r *http.Request, csrf string, f uiForm, status string) {
-	v := s.viewFromForm(r, csrf, f)
+func (s *Server) renderEditor(w http.ResponseWriter, r *http.Request, sess sqlite.Session, f uiForm, status string) {
+	v := s.viewFromForm(r, sess, f)
 	v.Status = status
 	v.Focus = "source"
 	v.SuppressResults = true
 	s.render(w, r, "page", v, http.StatusOK)
 }
 
-func (s *Server) renderFiltersForm(w http.ResponseWriter, r *http.Request, csrf string, f uiForm, status string) {
-	v := s.viewFromForm(r, csrf, f)
+func (s *Server) renderFiltersForm(w http.ResponseWriter, r *http.Request, sess sqlite.Session, f uiForm, status string) {
+	v := s.viewFromForm(r, sess, f)
 	v.Status = status
 	v.Focus = "source"
 	v.SuppressResults = true
 	s.render(w, r, "filters-form", v, http.StatusOK)
 }
 
-func (s *Server) saveView(w http.ResponseWriter, r *http.Request, csrf string, f uiForm) {
+func (s *Server) saveView(w http.ResponseWriter, r *http.Request, sess sqlite.Session, f uiForm) {
 	if _, ok := relativePresets[f.Preset]; !ok {
-		s.renderEditor(w, r, csrf, f, copySaveRelative)
+		s.renderEditor(w, r, sess, f, copySaveRelative)
 		return
 	}
 	if !viewNameRe.MatchString(f.ViewName) {
-		s.fail(w, r, csrf, f, http.StatusBadRequest, "invalid_query", copyInvalid)
+		s.fail(w, r, sess, f, http.StatusBadRequest, "invalid_query", copyInvalid)
 		return
 	}
 	q, err := s.queryFromForm(f)
 	if err != nil {
-		s.writeQueryError(w, r, csrf, f, err)
+		s.writeQueryError(w, r, sess, f, err)
 		return
 	}
-	err = s.store.SaveView(r.Context(), demoWorkspace, sqlite.SavedView{
+	err = s.store.SaveView(r.Context(), sess.WorkspaceID, sqlite.SavedView{
 		Name:        f.ViewName,
 		Preset:      f.Preset,
 		MinSeverity: q.MinSeverity,
@@ -354,34 +355,44 @@ func (s *Server) saveView(w http.ResponseWriter, r *http.Request, csrf string, f
 	})
 	if err != nil {
 		if errors.Is(err, sqlite.ErrViewLimit) {
-			s.renderEditor(w, r, csrf, f, copyViewLimit)
+			s.renderEditor(w, r, sess, f, copyViewLimit)
+			return
+		}
+		if errors.Is(err, sqlite.ErrBusy) {
+			w.Header().Set("Retry-After", "5")
+			safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
 			return
 		}
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		return
 	}
-	s.renderEditor(w, r, csrf, f, copySaved)
+	s.renderEditor(w, r, sess, f, copySaved)
 }
 
-func (s *Server) deleteView(w http.ResponseWriter, r *http.Request, csrf string, f uiForm) {
+func (s *Server) deleteView(w http.ResponseWriter, r *http.Request, sess sqlite.Session, f uiForm) {
 	if !viewNameRe.MatchString(f.ViewName) {
-		s.fail(w, r, csrf, f, http.StatusBadRequest, "invalid_query", copyInvalid)
+		s.fail(w, r, sess, f, http.StatusBadRequest, "invalid_query", copyInvalid)
 		return
 	}
-	if err := s.store.DeleteView(r.Context(), demoWorkspace, f.ViewName); err != nil {
+	if err := s.store.DeleteView(r.Context(), sess.WorkspaceID, f.ViewName); err != nil {
+		if errors.Is(err, sqlite.ErrBusy) {
+			w.Header().Set("Retry-After", "5")
+			safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)
+			return
+		}
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		return
 	}
 	f.ViewName = ""
-	s.renderEditor(w, r, csrf, f, copyDeleted)
+	s.renderEditor(w, r, sess, f, copyDeleted)
 }
 
-func (s *Server) openView(w http.ResponseWriter, r *http.Request, csrf string, f uiForm) {
+func (s *Server) openView(w http.ResponseWriter, r *http.Request, sess sqlite.Session, f uiForm) {
 	if !viewNameRe.MatchString(f.ViewName) {
-		s.fail(w, r, csrf, f, http.StatusBadRequest, "invalid_query", copyInvalid)
+		s.fail(w, r, sess, f, http.StatusBadRequest, "invalid_query", copyInvalid)
 		return
 	}
-	views, err := s.store.ListViews(r.Context(), demoWorkspace)
+	views, err := s.store.ListViews(r.Context(), sess.WorkspaceID)
 	if err != nil {
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		return
@@ -394,7 +405,7 @@ func (s *Server) openView(w http.ResponseWriter, r *http.Request, csrf string, f
 		}
 	}
 	if found == nil {
-		s.fail(w, r, csrf, f, http.StatusBadRequest, "invalid_query", copyInvalid)
+		s.fail(w, r, sess, f, http.StatusBadRequest, "invalid_query", copyInvalid)
 		return
 	}
 	f.Preset = found.Preset
@@ -405,33 +416,44 @@ func (s *Server) openView(w http.ResponseWriter, r *http.Request, csrf string, f
 	f.Cursor = ""
 	f.From = ""
 	f.To = ""
-	s.runSearch(w, r, csrf, f)
+	s.runSearch(w, r, sess, f)
 }
 
-func (s *Server) blankView(r *http.Request, csrf string) view {
+func (s *Server) blankView(r *http.Request, sess sqlite.Session) view {
 	now := s.now()
+	var defaultSources []string
+	if srcs, err := s.store.ListSources(r.Context(), sess.WorkspaceID); err == nil && len(srcs) > 0 {
+		chosen := srcs[0].ID
+		for _, src := range srcs {
+			if src.ID == demoSource {
+				chosen = src.ID
+				break
+			}
+		}
+		defaultSources = []string{chosen}
+	}
 	f := uiForm{
 		Preset:   "15m",
 		Severity: "1",
-		Sources:  []string{"src_demo_api"},
+		Sources:  defaultSources,
 		Terms:    []string{""},
 		Preds:    []predInput{{Op: "eq", Type: "string"}},
 	}
 	q := model.Query{
-		Sources:     []string{"src_demo_api"},
+		Sources:     defaultSources,
 		From:        now.Add(-15 * time.Minute).Format(time.RFC3339Nano),
 		To:          now.Add(time.Second).Format(time.RFC3339Nano),
 		MinSeverity: 1,
 		Limit:       200,
 	}
-	v := s.viewFromQuery(r, csrf, f, q)
+	v := s.viewFromQuery(r, sess, f, q)
 	v.Status = copyReady
 	v.Focus = "source"
 	v.SuppressResults = true
 	return v
 }
 
-func (s *Server) viewFromForm(r *http.Request, csrf string, f uiForm) view {
+func (s *Server) viewFromForm(r *http.Request, sess sqlite.Session, f uiForm) view {
 	sev := 1
 	if n, err := strconv.Atoi(f.Severity); err == nil {
 		sev = n
@@ -456,20 +478,20 @@ func (s *Server) viewFromForm(r *http.Request, csrf string, f uiForm) view {
 		Predicates:  preds,
 		Limit:       200,
 	}
-	v := s.viewFromQuery(r, csrf, f, q)
+	v := s.viewFromQuery(r, sess, f, q)
 	v.TermFields = append([]string(nil), f.Terms...)
 	v.PredFields = append([]predInput(nil), f.Preds...)
 	s.ensureSlots(&v)
 	return v
 }
 
-func (s *Server) viewFromQuery(r *http.Request, csrf string, f uiForm, q model.Query) view {
+func (s *Server) viewFromQuery(r *http.Request, sess sqlite.Session, f uiForm, q model.Query) view {
 	preset := f.Preset
 	if preset == "" {
 		preset = "custom"
 	}
 	v := view{
-		CSRF:       csrf,
+		CSRF:       sess.CSRF,
 		Query:      q,
 		Preset:     preset,
 		Generation: f.Generation,
@@ -488,7 +510,7 @@ func (s *Server) viewFromQuery(r *http.Request, csrf string, f uiForm, q model.Q
 	v.TermFields = append([]string(nil), q.Terms...)
 	v.PredFields = inputsFromPreds(q.Predicates)
 	s.ensureSlots(&v)
-	s.attachCatalog(r, &v)
+	s.attachCatalog(r, sess.WorkspaceID, &v)
 	return v
 }
 
@@ -501,15 +523,15 @@ func (s *Server) ensureSlots(v *view) {
 	}
 }
 
-func (s *Server) attachCatalog(r *http.Request, v *view) {
-	sources, err := s.store.ListSources(r.Context(), demoWorkspace)
+func (s *Server) attachCatalog(r *http.Request, workspaceID string, v *view) {
+	sources, err := s.store.ListSources(r.Context(), workspaceID)
 	if err == nil {
 		v.SourcesOK = true
 		for _, src := range sources {
 			v.Sources = append(v.Sources, sourceInfo{ID: src.ID, Service: src.Service, Environment: src.Environment})
 		}
 	}
-	views, err := s.store.ListViews(r.Context(), demoWorkspace)
+	views, err := s.store.ListViews(r.Context(), workspaceID)
 	if err == nil {
 		for _, sv := range views {
 			v.Saved = append(v.Saved, savedInfo{Name: sv.Name, Preset: sv.Preset})

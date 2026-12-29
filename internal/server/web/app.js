@@ -2,8 +2,6 @@
 "use strict";
 var doc=document;
 var main=doc.getElementById("investigation");
-var genInput=doc.querySelector('input[name="generation"]');
-var seqInput=doc.querySelector('input[name="sequence"]');
 var gen=1;
 var seq=1;
 var authed=true;
@@ -13,6 +11,8 @@ var pendingAbort=null;
 function bump(){
 gen=Math.min(gen+1,1000000000);
 seq=Math.min(seq+1,1000000000);
+var genInput=doc.querySelector('input[name="generation"]');
+var seqInput=doc.querySelector('input[name="sequence"]');
 if(genInput)genInput.value=String(gen);
 if(seqInput)seqInput.value=String(seq);
 }
@@ -165,6 +165,13 @@ liveXhr=d.xhr;
 liveXhrs.add(d.xhr);
 return;
 }
+var fIntent=(d.requestConfig.parameters&&d.requestConfig.parameters.intent)||"";
+var isFilterEdit=fIntent==="add_term"||fIntent==="add_pred"||fIntent.indexOf("remove_term:")===0||fIntent.indexOf("remove_pred:")===0;
+if(isFilterEdit){
+kind="filters-form";
+reqMeta.set(d.xhr,{kind:kind,sel:"",origin:"",gen:gen,seq:seq});
+return;
+}
 var st=statusEl();
 if(path.indexOf("/search")!==-1&&st&&authed){
 st.textContent="Searching...";
@@ -235,9 +242,15 @@ if(liveID==="live-ack")onLiveAck(doc.getElementById("live-ack"));
 else onLiveBatch(liveX);
 return;
 }
-pendingAbort=null;
+if(pendingAbort===d.xhr)pendingAbort=null;
 statusOwnsFocus=false;
 var fk=d.xhr.getResponseHeader("X-Fragment-Kind");
+if(fk==="filters-form"){
+var fTarget=doc.getElementById("msg-term-1")||doc.getElementById("source-select");
+if(fTarget&&fTarget.focus)fTarget.focus();
+return;
+}
+pendingAbort=null;
 var region=resultsEl();
 var dr=doc.getElementById("detail-region");
 if(fk==="detail"){

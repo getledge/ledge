@@ -97,25 +97,25 @@ func (s *Server) searchPOST(w http.ResponseWriter, r *http.Request) {
 		if len(f.Terms) < model.MaxTerms {
 			f.Terms = append(f.Terms, "")
 		}
-		s.renderEditor(w, r, csrf, f, copyReady)
+		s.renderFiltersForm(w, r, csrf, f, copyReady)
 		return
 	case strings.HasPrefix(f.Intent, "remove_term:"):
 		if i, ok := intentIndex(f.Intent); ok {
 			f.Terms = dropIndex(f.Terms, i)
 		}
-		s.renderEditor(w, r, csrf, f, copyReady)
+		s.renderFiltersForm(w, r, csrf, f, copyReady)
 		return
 	case f.Intent == "add_pred":
 		if len(f.Preds) < model.MaxPredicates {
 			f.Preds = append(f.Preds, predInput{Op: "eq", Type: "string"})
 		}
-		s.renderEditor(w, r, csrf, f, copyReady)
+		s.renderFiltersForm(w, r, csrf, f, copyReady)
 		return
 	case strings.HasPrefix(f.Intent, "remove_pred:"):
 		if i, ok := intentIndex(f.Intent); ok {
 			f.Preds = dropPred(f.Preds, i)
 		}
-		s.renderEditor(w, r, csrf, f, copyReady)
+		s.renderFiltersForm(w, r, csrf, f, copyReady)
 		return
 	case f.Intent == "delete_view":
 		s.deleteView(w, r, csrf, f)
@@ -320,6 +320,14 @@ func (s *Server) renderEditor(w http.ResponseWriter, r *http.Request, csrf strin
 	v.Focus = "source"
 	v.SuppressResults = true
 	s.render(w, r, "page", v, http.StatusOK)
+}
+
+func (s *Server) renderFiltersForm(w http.ResponseWriter, r *http.Request, csrf string, f uiForm, status string) {
+	v := s.viewFromForm(r, csrf, f)
+	v.Status = status
+	v.Focus = "source"
+	v.SuppressResults = true
+	s.render(w, r, "filters-form", v, http.StatusOK)
 }
 
 func (s *Server) saveView(w http.ResponseWriter, r *http.Request, csrf string, f uiForm) {

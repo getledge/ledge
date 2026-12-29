@@ -399,8 +399,12 @@ func TestAddTermControl(t *testing.T) {
 	vals.Set("generation", "1")
 	vals.Set("sequence", "1")
 	code, _, body := postForm(t, client, origin, "/investigate/search", vals, false)
-	if code != http.StatusOK || !strings.Contains(string(body), `id="msg-term-2"`) {
-		t.Fatalf("add term %d", code)
+	if code != http.StatusOK || !strings.Contains(string(body), `id="msg-term-2"`) || !strings.Contains(string(body), `<!DOCTYPE html>`) {
+		t.Fatalf("add term full page %d", code)
+	}
+	code, hdr, hxBody := postForm(t, client, origin, "/investigate/search", vals, true)
+	if code != http.StatusOK || hdr.Get("X-Fragment-Kind") != "filters-form" || !strings.Contains(string(hxBody), `id="msg-term-2"`) || strings.Contains(string(hxBody), `<!DOCTYPE html>`) {
+		t.Fatalf("add term hx %d kind=%q", code, hdr.Get("X-Fragment-Kind"))
 	}
 }
 

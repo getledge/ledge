@@ -1,0 +1,108 @@
+{{define "security-page"}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin">
+<title>Ledge - Security &amp; Passkeys</title>
+<link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/passkey.js" defer></script>
+</head>
+<body>
+<a class="skiplink" href="#security-main">Skip to main content</a>
+{{template "topbar" .}}
+<main id="security-main" tabindex="-1">
+<div class="page-shell">
+<div class="page-head">
+<div>
+<h2 class="page-title">Security &amp; Passkeys</h2>
+<p class="page-sub">Every sign-in requires both your password and a verified passkey. Register a backup device so you are never locked out.</p>
+</div>
+<span class="badge b-ok"><span class="dot dot-ok" aria-hidden="true"></span>2FA Passkey Enforced</span>
+</div>
+{{if .Notice}}<p class="notice-banner" role="status">{{.Notice}}</p>{{end}}
+{{if .Error}}<p class="login-error" role="alert">{{.Error}}</p>{{end}}
+
+<div class="admin-mid-grid">
+<section class="card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Registered Passkeys</h3>
+<span class="badge b-info">{{len .Keys}} / {{.MaxKeys}}</span>
+</div>
+<span class="meta-muted">Account: {{.Subject}}</span>
+</div>
+{{if .Keys}}
+<div class="table-wrap">
+<table class="data-table">
+<thead>
+<tr>
+<th>Passkey</th>
+<th>Created (UTC)</th>
+<th>Last Used (UTC)</th>
+<th class="col-right">Actions</th>
+</tr>
+</thead>
+<tbody>
+{{range .Keys}}
+<tr>
+<td>
+<div class="mono-strong">{{.Name}}</div>
+<div class="cell-sub">{{if .BackupState}}synced passkey{{else}}device-bound passkey{{end}}</div>
+</td>
+<td class="meta-muted">{{.CreatedAt}}</td>
+<td class="meta-muted">{{.LastUsedAt}}</td>
+<td class="col-right">
+{{if $.Only}}
+<span class="badge">only passkey</span>
+{{else if $.Fresh}}
+<form class="inline-form" method="POST" action="/security/passkeys/remove">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="id" value="{{.ID}}">
+<button type="submit" class="btn-danger btn-xs">Remove</button>
+</form>
+{{else}}
+<span class="meta-muted">Re-sign in to remove</span>
+{{end}}
+</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<div class="empty-state"><p class="no-results">No passkeys registered.</p></div>
+{{end}}
+</section>
+
+<section class="card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Add Backup Passkey</h3>
+</div>
+{{if .Fresh}}<span class="badge b-ok">Fresh session</span>{{else}}<span class="badge b-warn">Re-sign in required</span>{{end}}
+</div>
+<div class="detail-body-inner">
+{{if .Full}}
+<p class="no-results">Maximum of {{.MaxKeys}} passkeys reached. Remove one before adding another.</p>
+{{else if not .Fresh}}
+<p class="meta-muted">Adding or removing passkeys requires a fresh sign-in (within 10 minutes). Sign out and sign back in to manage passkeys.</p>
+{{else}}
+<div class="field-group">
+<label class="side-label" for="pk-name">Passkey name</label>
+<input id="pk-name" type="text" data-passkey-name maxlength="60" placeholder="MacBook / iPhone / YubiKey" value="Backup passkey">
+</div>
+<div class="toolbar">
+<button type="button" class="btn-primary" data-passkey-register data-csrf="{{.CSRF}}" disabled>Add passkey</button>
+</div>
+<p class="login-passkey-msg" data-passkey-msg role="status"></p>
+{{end}}
+</div>
+</section>
+</div>
+</div>
+</main>
+</body>
+</html>
+{{end}}

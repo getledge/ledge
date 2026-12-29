@@ -522,6 +522,7 @@ func (s *Server) viewFromQuery(r *http.Request, sess sqlite.Session, f uiForm, q
 		WorkspaceID: sess.WorkspaceID,
 		Subject:     sess.Subject,
 		IsOperator:  sess.Role == sqlite.RoleOperator,
+		IsOwner:     sess.Issuer == "owner",
 		Query:       q,
 		Preset:      preset,
 		Generation:  f.Generation,

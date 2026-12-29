@@ -10,6 +10,7 @@
 <a class="nav-item{{if eq .ActiveNav "investigate"}} nav-active{{end}}" href="/investigate">Investigate</a>
 <a class="nav-item{{if eq .ActiveNav "errors"}} nav-active{{end}}" href="/errors">Errors</a>
 {{if .IsOperator}}<a class="nav-item{{if eq .ActiveNav "sources"}} nav-active{{end}}" href="/admin/sources">Sources</a>{{end}}
+{{if .IsOwner}}<a class="nav-item{{if eq .ActiveNav "security"}} nav-active{{end}}" href="/security">Security</a>{{end}}
 </nav>
 </div>
 <div class="topbar-right">

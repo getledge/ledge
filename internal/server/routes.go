@@ -29,7 +29,7 @@ func (s *Server) semFor(r *http.Request) chan struct{} {
 		return s.semPublic
 	case "/investigate", "/investigate/search", "/investigate/detail", "/investigate/context", "/investigate/export", "/investigate/live",
 		"/errors", "/errors/open", "/errors/resolved", "/errors/ignored", "/errors/all", "/errors/list", "/errors/detail", "/errors/status",
-		"/admin/sources", "/admin/api-tokens/create", "/admin/api-tokens/revoke", "/admin/diagnostics", "/logout",
+		"/admin/sources", "/admin/api-tokens/create", "/admin/api-tokens/revoke", "/admin/diagnostics", "/security", "/security/passkeys/remove", "/logout",
 		"/api/v1/query", "/api/v1/live/tail", "/api/v1/live/poll", "/api/v1/sources", "/api/v1/views", "/api/v1/diagnostics",
 		"/api/v1/errors", "/api/v1/errors/query":
 		return s.semUI
@@ -88,6 +88,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/":
+		if _, err := s.readSession(r); err == nil {
+			http.Redirect(w, r, "/investigate", http.StatusSeeOther)
+		} else {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+		}
 	case r.Method == http.MethodGet && r.URL.Path == "/health":
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
@@ -96,6 +102,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.login(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/login":
 		s.login(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/login/passkey":
+		s.loginPasskeyGET(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/login/passkey/begin":
+		s.loginPasskeyBeginPOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/login/passkey/finish":
+		s.loginPasskeyFinishPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/setup/passkey":
+		s.setupPasskeyGET(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/setup/") && len(r.URL.Path) > len("/setup/"):
+		s.setupLinkGET(w, r)
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/setup/") && len(r.URL.Path) > len("/setup/"):
+		s.setupLinkPOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/passkeys/begin":
+		s.passkeyRegisterBeginPOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/passkeys/finish":
+		s.passkeyRegisterFinishPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/security":
+		s.securityGET(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/security/passkeys/remove":
+		s.securityPasskeyRemovePOST(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/auth/login":
 		s.oidcLogin(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/auth/callback":

@@ -141,6 +141,7 @@ type view struct {
 	WorkspaceID     string
 	Subject         string
 	IsOperator      bool
+	IsOwner         bool
 	Query           model.Query
 	Rows            []model.Record
 	NextCursor      string
@@ -223,7 +224,7 @@ func (s *Server) assets(w http.ResponseWriter, r *http.Request) {
 
 	mime := ""
 	switch path {
-	case "htmx.min.js", "app.js", "admin.js":
+	case "htmx.min.js", "app.js", "admin.js", "passkey.js":
 		mime = "application/javascript"
 	case "style.css":
 		mime = "text/css"

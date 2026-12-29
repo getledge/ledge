@@ -155,6 +155,7 @@ func (s *Store) ensureAuthSchema(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_source_tokens_ws_src ON source_tokens(workspace_id, source_id)`,
 		createAPITokensTableSQL,
 		createAPITokensIndexSQL,
+		createOwnerAuthTablesSQL,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.writer.ExecContext(ctx, stmt); err != nil {
@@ -167,6 +168,15 @@ func (s *Store) ensureAuthSchema(ctx context.Context) error {
 	}
 	if !hasRevoked {
 		if _, err := s.writer.ExecContext(ctx, `ALTER TABLE sources ADD COLUMN revoked_at INTEGER`); err != nil {
+			return err
+		}
+	}
+	hasStage, err := hasColumn(ctx, s.writer, "sessions", "stage")
+	if err != nil {
+		return err
+	}
+	if !hasStage {
+		if _, err := s.writer.ExecContext(ctx, `ALTER TABLE sessions ADD COLUMN stage TEXT NOT NULL DEFAULT 'full'`); err != nil {
 			return err
 		}
 	}
@@ -371,16 +381,18 @@ func (s *Store) GetSession(ctx context.Context, sessionHash string) (Session, er
 	var memActive sql.NullInt64
 	var memWorkspace sql.NullString
 	var memRole sql.NullString
+	var ownerWorkspace sql.NullString
 	err := s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
 		err := conn.QueryRowContext(ctx,
 			`SELECT se.session_hash, se.workspace_id, se.role, se.issuer, se.subject, se.csrf, se.created_at, se.expires_at,
-			        m.active, m.workspace_id, m.role
+			        m.active, m.workspace_id, m.role, oa.workspace_id
 			 FROM sessions se
 			 LEFT JOIN memberships m ON m.issuer = se.issuer AND m.subject = se.subject
-			 WHERE se.session_hash = ? AND se.revoked_at IS NULL AND se.expires_at > ?`,
+			 LEFT JOIN owner_accounts oa ON se.issuer = 'owner' AND oa.username = se.subject
+			 WHERE se.session_hash = ? AND se.revoked_at IS NULL AND se.expires_at > ? AND se.stage = 'full'`,
 			sessionHash, now,
 		).Scan(&sess.SessionHash, &sess.WorkspaceID, &sess.Role, &sess.Issuer, &sess.Subject, &sess.CSRF, &sess.CreatedAt, &sess.ExpiresAt,
-			&memActive, &memWorkspace, &memRole)
+			&memActive, &memWorkspace, &memRole, &ownerWorkspace)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrUnauthorized
 		}
@@ -389,7 +401,11 @@ func (s *Store) GetSession(ctx context.Context, sessionHash string) (Session, er
 	if err != nil {
 		return Session{}, err
 	}
-	if sess.Issuer != "local" {
+	if sess.Issuer == "owner" {
+		if !ownerWorkspace.Valid || ownerWorkspace.String != sess.WorkspaceID {
+			return Session{}, ErrUnauthorized
+		}
+	} else if sess.Issuer != "local" {
 		if !memActive.Valid || memActive.Int64 != 1 || !memWorkspace.Valid || memWorkspace.String != sess.WorkspaceID {
 			return Session{}, ErrUnauthorized
 		}

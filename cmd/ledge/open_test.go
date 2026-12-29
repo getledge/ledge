@@ -110,6 +110,51 @@ func TestValidateStartupRemoteGuards(t *testing.T) {
 	if _, _, err := validateStartupConfig(proxyWithCert); err == nil {
 		t.Fatal("trust-tls-proxy combined with direct TLS must fail")
 	}
+
+	// -trust-tls-proxy + -owner-auth works cleanly without OIDC.
+	proxyOwnerOK := cliConfig{
+		stateDir:      "/tmp/ledge-test",
+		listen:        "127.0.0.1:8092",
+		origin:        "https://logs.example.invalid",
+		trustTLSProxy: true,
+		ownerAuth:     true,
+	}
+	isLoop, useTLS, err = validateStartupConfig(proxyOwnerOK)
+	if err != nil || !isLoop || useTLS {
+		t.Fatalf("valid trust-tls-proxy + owner-auth: loop=%v tls=%v err=%v", isLoop, useTLS, err)
+	}
+}
+
+func TestSetupOwnerCLI(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	var out bytes.Buffer
+	err := runSetupOwnerCLI(
+		[]string{"-state", stateDir, "-username", "scott", "-workspace", "ws_prod", "-origin", "https://logs.example.invalid"},
+		&out,
+	)
+	if err != nil {
+		t.Fatalf("runSetupOwnerCLI: %v", err)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("parse json: %v (%s)", err, out.String())
+	}
+	setupURL, _ := resp["setup_url"].(string)
+	if resp["status"] != "ok" || resp["username"] != "scott" || resp["workspace_id"] != "ws_prod" || !strings.HasPrefix(setupURL, "https://logs.example.invalid/setup/") {
+		t.Fatalf("unexpected setup-owner output: %+v", resp)
+	}
+	tok := strings.TrimPrefix(setupURL, "https://logs.example.invalid/setup/")
+
+	store, err := sqlite.Open(filepath.Join(stateDir, "ledge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	acct, err := store.ValidateOwnerSetupLink(context.Background(), tok)
+	if err != nil || acct.Username != "scott" || acct.WorkspaceID != "ws_prod" {
+		t.Fatalf("ValidateOwnerSetupLink: %+v err=%v", acct, err)
+	}
 }
 
 func TestBackupAndRestoreCLISubcommands(t *testing.T) {

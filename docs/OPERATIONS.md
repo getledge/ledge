@@ -87,7 +87,8 @@ outside version control (do not ship `.env` files in repositories):
 | `-origin` | `http://<listen>` | `https://<PUBLIC_HOST>` (exact scheme + host + optional port) |
 | `-tls-cert` | *(empty)* | `<TLS_CERT_PATH>` (PEM certificate chain) |
 | `-tls-key` | *(empty)* | `<TLS_KEY_PATH>` (`0600` PEM private key) |
-| `-trust-tls-proxy` | `false` | Trust a local loopback reverse proxy (e.g., Caddy) for TLS termination; strictly requires loopback `-listen`, `https://` `-origin`, and OIDC, and uses proxy-overwritten `X-Real-IP` for per-IP auth rate limiting |
+| `-trust-tls-proxy` | `false` | Trust a local loopback reverse proxy (e.g., Caddy) for TLS termination; strictly requires loopback `-listen`, `https://` `-origin`, and `-owner-auth` or OIDC, and uses proxy-overwritten `X-Real-IP` for per-IP auth rate limiting |
+| `-owner-auth` | `false` | Enable built-in owner password (Argon2id) + WebAuthn passkey 2FA sign-in (bootstrap via `ledge setup-owner`) |
 | `-oidc-issuer` | *(empty)* | `https://<OIDC_ISSUER>` (exact `iss` claim) |
 | `-oidc-client-id` | *(empty)* | `<OIDC_CLIENT_ID>` |
 | `-oidc-client-secret-file` | *(empty)* | `<OIDC_SECRET_FILE>` (`0600`, optional for public PKCE clients) |

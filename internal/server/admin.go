@@ -36,6 +36,7 @@ type adminView struct {
 	WorkspaceID             string
 	Subject                 string
 	IsOperator              bool
+	IsOwner                 bool
 	Sources                 []sqlite.SourceRecord
 	Tokens                  []sqlite.SourceToken
 	APITokens               []apiTokenView
@@ -401,6 +402,7 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 	v.WorkspaceID = sess.WorkspaceID
 	v.Subject = sess.Subject
 	v.IsOperator = sess.Role == sqlite.RoleOperator
+	v.IsOwner = sess.Issuer == "owner"
 	v.Sources = sources
 	v.Tokens = tokens
 	v.TotalSources = totalSources
@@ -484,6 +486,14 @@ func (s *Server) adminDiagnosticsGET(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logoutPOST(w http.ResponseWriter, r *http.Request) {
 	sess, err := s.readSession(r)
+	if err != nil {
+		// Allow "Start over" on staged passkey login/enrollment screens.
+		if stSess, err2 := s.readStagedOwnerSession(r, sqlite.SessionStagePasskeyLogin); err2 == nil {
+			sess, err = stSess, nil
+		} else if stSess, err3 := s.readStagedOwnerSession(r, sqlite.SessionStagePasskeyEnroll); err3 == nil {
+			sess, err = stSess, nil
+		}
+	}
 	if err != nil {
 		s.writeSessionErr(w, r, err)
 		return

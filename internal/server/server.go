@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
@@ -28,11 +29,13 @@ type OIDCConfig struct {
 
 // Config configures a Ledge HTTP server. Remote (non-loopback) origins
 // strictly require TLS (directly or via a trusted loopback TLS reverse proxy)
-// and OIDC identity; loopback synthetic tokens are forbidden in remote mode.
+// and authenticated login (OIDC and/or built-in owner password auth); loopback
+// synthetic tokens are forbidden in remote mode.
 type Config struct {
 	Origin          string
 	TLS             bool
 	TrustTLSProxy   bool
+	OwnerAuth       bool
 	ReadToken       string
 	WriteToken      string
 	OIDC            *OIDCConfig
@@ -50,27 +53,30 @@ type diagCounters struct {
 }
 
 type Server struct {
-	store         *sqlite.Store
-	hasLocal      bool
-	readHash      [32]byte
-	writeHash     [32]byte
-	origin        string
-	host          string
-	isHTTPS       bool
-	trustTLSProxy bool
-	oidc          *oidcClient
-	limiter       *rateLimiter
-	authLimiter   *rateLimiter
-	apiLimiter    *rateLimiter
-	semIngest     chan struct{}
-	semUI         chan struct{}
-	semPublic     chan struct{}
-	diag          diagCounters
-	diagMu        sync.Mutex
-	wsDiags       map[string]*diagCounters
-	diagOverflow  diagCounters
-	mu            sync.Mutex
-	live          liveHub
+	store             *sqlite.Store
+	hasLocal          bool
+	hasOwnerAuth      bool
+	readHash          [32]byte
+	writeHash         [32]byte
+	origin            string
+	host              string
+	isHTTPS           bool
+	trustTLSProxy     bool
+	oidc              *oidcClient
+	wa                *webauthn.WebAuthn
+	limiter           *rateLimiter
+	authLimiter       *rateLimiter
+	ownerLoginLimiter *rateLimiter
+	apiLimiter        *rateLimiter
+	semIngest         chan struct{}
+	semUI             chan struct{}
+	semPublic         chan struct{}
+	diag              diagCounters
+	diagMu            sync.Mutex
+	wsDiags           map[string]*diagCounters
+	diagOverflow      diagCounters
+	mu                sync.Mutex
+	live              liveHub
 }
 
 const maxDiagWorkspaces = 1024
@@ -133,8 +139,8 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 		if !isHTTPS {
 			return nil, errors.New("TrustTLSProxy requires https origin")
 		}
-		if cfg.OIDC == nil {
-			return nil, errors.New("TrustTLSProxy requires OIDC identity")
+		if cfg.OIDC == nil && !cfg.OwnerAuth {
+			return nil, errors.New("TrustTLSProxy requires OIDC or OwnerAuth")
 		}
 		if cfg.ReadToken != "" || cfg.WriteToken != "" {
 			return nil, errors.New("synthetic loopback tokens forbidden with TrustTLSProxy")
@@ -146,8 +152,8 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 		if !isHTTPS || !hasTLS {
 			return nil, errors.New("remote mode requires https origin and TLS")
 		}
-		if cfg.OIDC == nil {
-			return nil, errors.New("remote mode requires OIDC identity")
+		if cfg.OIDC == nil && !cfg.OwnerAuth {
+			return nil, errors.New("remote mode requires OIDC or OwnerAuth")
 		}
 		if cfg.ReadToken != "" || cfg.WriteToken != "" {
 			return nil, errors.New("synthetic loopback tokens forbidden in remote mode")
@@ -168,6 +174,7 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 	srv.host = u.Host
 	srv.isHTTPS = isHTTPS
 	srv.trustTLSProxy = cfg.TrustTLSProxy
+	srv.hasOwnerAuth = cfg.OwnerAuth
 
 	rate := cfg.RateLimitPerSec
 	if rate <= 0 {
@@ -179,11 +186,20 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 	}
 	srv.limiter = newRateLimiter(rate, burst)
 	srv.authLimiter = newRateLimiter(defaultAuthRatePerSec, defaultAuthRateBurst)
+	srv.ownerLoginLimiter = newRateLimiter(0.2, 5)
 	srv.apiLimiter = newRateLimiter(defaultAPIRatePerSec, defaultAPIRateBurst)
 	srv.semIngest = make(chan struct{}, maxConcurrentIngest)
 	srv.semUI = make(chan struct{}, maxConcurrentUI)
 	srv.semPublic = make(chan struct{}, maxConcurrentPublic)
 	srv.wsDiags = make(map[string]*diagCounters)
+
+	if cfg.OwnerAuth {
+		wa, err := deriveWebAuthn(srv.origin)
+		if err != nil {
+			return nil, err
+		}
+		srv.wa = wa
+	}
 
 	if cfg.OIDC != nil {
 		oc, err := newOIDCClient(*cfg.OIDC, srv.origin)
@@ -207,8 +223,8 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 		srv.hasLocal = true
 		srv.readHash = sha256.Sum256([]byte(cfg.ReadToken))
 		srv.writeHash = sha256.Sum256([]byte(cfg.WriteToken))
-	} else if srv.oidc == nil {
-		return nil, errors.New("authentication required: configure OIDC or loopback tokens")
+	} else if srv.oidc == nil && !srv.hasOwnerAuth {
+		return nil, errors.New("authentication required: configure OwnerAuth, OIDC, or loopback tokens")
 	}
 
 	return &srv, nil

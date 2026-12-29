@@ -299,9 +299,21 @@ func (s *Store) retentionExcludes(ctx context.Context, conn *sql.Conn, workspace
 func (s *Store) withReader(ctx context.Context, fn func(context.Context, *sql.Conn, *progressBudget) error) error {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	conn, err := s.reader.Conn(ctx)
+
+	rctx := ctx
+	if s.readers != nil {
+		var release func()
+		var err error
+		rctx, release, err = s.readers.acquire(ctx)
+		if err != nil {
+			return mapReadErr(ctx, err)
+		}
+		defer release()
+	}
+
+	conn, err := s.reader.Conn(rctx)
 	if err != nil {
-		return mapReadErr(ctx, err)
+		return mapReadErr(rctx, err)
 	}
 	defer conn.Close()
 	var budget *progressBudget
@@ -314,17 +326,17 @@ func (s *Store) withReader(ctx context.Context, fn func(context.Context, *sql.Co
 		if budget == nil {
 			return ErrStorage
 		}
-		budget.arm(stepLimit(ctx))
+		budget.arm(stepLimit(rctx))
 		return nil
 	}); err != nil {
 		return ErrStorage
 	}
 	defer budget.disarm()
-	err = fn(ctx, conn, budget)
+	err = fn(rctx, conn, budget)
 	if budget.tripped() {
 		return &BudgetError{Steps: budget.stepCount()}
 	}
-	return mapReadErr(ctx, err)
+	return mapReadErr(rctx, err)
 }
 
 func stepLimit(ctx context.Context) int64 {

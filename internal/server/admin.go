@@ -228,12 +228,13 @@ func (s *Server) adminDiagnosticsGET(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ingest_accepted":     s.diag.ingestAccepted.Load(),
-		"ingest_rejected":     s.diag.ingestRejected.Load(),
-		"ingest_deduped":      s.diag.ingestDeduped.Load(),
-		"ingest_rate_limited": s.diag.ingestRateLimited.Load(),
-		"auth_denied":         s.diag.authDenied.Load(),
-		"store":               sd,
+		"ingest_accepted":           s.diag.ingestAccepted.Load(),
+		"ingest_rejected":           s.diag.ingestRejected.Load(),
+		"ingest_deduped":            s.diag.ingestDeduped.Load(),
+		"ingest_rate_limited":       s.diag.ingestRateLimited.Load(),
+		"storage_pressure_rejected": s.diag.storagePressureRejected.Load(),
+		"auth_denied":               s.diag.authDenied.Load(),
+		"store":                     sd,
 	})
 }
 

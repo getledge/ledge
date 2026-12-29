@@ -40,11 +40,12 @@ type Config struct {
 }
 
 type diagCounters struct {
-	ingestAccepted    atomic.Int64
-	ingestRejected    atomic.Int64
-	ingestDeduped     atomic.Int64
-	ingestRateLimited atomic.Int64
-	authDenied        atomic.Int64
+	ingestAccepted          atomic.Int64
+	ingestRejected          atomic.Int64
+	ingestDeduped           atomic.Int64
+	ingestRateLimited       atomic.Int64
+	storagePressureRejected atomic.Int64
+	authDenied              atomic.Int64
 }
 
 type Server struct {

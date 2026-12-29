@@ -45,6 +45,9 @@ func (s *Store) CommitNativeWithToken(ctx context.Context, scope model.Scope, to
 	if payloadBytes < 1 {
 		payloadBytes = 1
 	}
+	if err := s.checkIngestAllowed(); err != nil {
+		return nativeResult{}, err
+	}
 	err := s.submit(ctx, scope.WorkspaceID+"/"+scope.SourceID, payloadBytes, classIngest, func(ctx context.Context) error {
 		var err error
 		out, err = s.commitNativeRetry(ctx, scope, tokenHash, b)
@@ -53,6 +56,7 @@ func (s *Store) CommitNativeWithToken(ctx context.Context, scope model.Scope, to
 	if err != nil {
 		return nativeResult{}, err
 	}
+	s.noteWriteCommit()
 	return out, nil
 }
 

@@ -28,6 +28,9 @@ func (s *Store) Commit(ctx context.Context, scope model.Scope, b model.Batch) (m
 	if b.Version != model.SkeletonVersion || len(b.Events) != 1 {
 		return receipt, ErrStorage
 	}
+	if err := s.checkIngestAllowed(); err != nil {
+		return receipt, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	err := s.submit(ctx, scope.SourceID, 1, classIngest, func(ctx context.Context) error {
@@ -38,6 +41,7 @@ func (s *Store) Commit(ctx context.Context, scope model.Scope, b model.Batch) (m
 	if err != nil {
 		return model.Receipt{}, err
 	}
+	s.noteWriteCommit()
 	return receipt, nil
 }
 

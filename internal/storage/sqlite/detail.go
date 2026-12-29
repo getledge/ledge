@@ -28,9 +28,6 @@ func (s *Store) Detail(ctx context.Context, scope model.Scope, id string) (model
 		return rec, ErrNotFound
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-
 	cutoff := retentionCutoff(s.now())
 
 	query := `SELECT ingest_id, event_id, source_id, event_time, received_at, severity_number, severity_text, message, attributes
@@ -45,15 +42,21 @@ func (s *Store) Detail(ctx context.Context, scope model.Scope, id string) (model
 	var ingestID int64
 	var eventTime, receivedAt int64
 	var attrs []byte
-	err = s.reader.QueryRowContext(ctx, query, args...).Scan(
-		&ingestID, &rec.EventID, &rec.SourceID, &eventTime, &receivedAt,
-		&rec.SeverityNumber, &rec.SeverityText, &rec.Message, &attrs,
-	)
+	err = s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
+		qErr := conn.QueryRowContext(ctx, query, args...).Scan(
+			&ingestID, &rec.EventID, &rec.SourceID, &eventTime, &receivedAt,
+			&rec.SeverityNumber, &rec.SeverityText, &rec.Message, &attrs,
+		)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return qErr
+	})
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, ErrNotFound) {
 			return rec, ErrNotFound
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, ErrQueryTimeout) || errors.Is(err, context.DeadlineExceeded) {
 			return rec, ErrQueryTimeout
 		}
 		return rec, ErrStorage

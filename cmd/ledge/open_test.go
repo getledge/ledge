@@ -2,11 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/scott/ledge/internal/model"
 	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
@@ -57,5 +65,99 @@ func TestValidateStartupRemoteGuards(t *testing.T) {
 	isLoop, useTLS, err = validateStartupConfig(remoteOK)
 	if err != nil || isLoop || !useTLS {
 		t.Fatalf("valid remote: loop=%v tls=%v err=%v", isLoop, useTLS, err)
+	}
+}
+
+func TestBackupAndRestoreCLISubcommands(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	backupDir := filepath.Join(base, "backups")
+	restoreDir := filepath.Join(base, "restored")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open a live Store (holding the DB ownership flock) and commit an event.
+	store, err := sqlite.Open(filepath.Join(stateDir, "ledge.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+	store.SetDiskStatFunc(func(string) (sqlite.DiskStat, error) {
+		return sqlite.DiskStat{FreeBytes: 50 << 30, TotalBytes: 100 << 30}, nil
+	})
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	raw, _ := json.Marshal(model.Batch{
+		Version: model.NativeVersion,
+		BatchID: "50000000-0000-4000-8000-000000000001",
+		Events: []model.Event{{
+			EventID:        "50000000-0000-4000-8000-000000000001",
+			EventTime:      now.Format(time.RFC3339Nano),
+			SeverityNumber: 9,
+			SeverityText:   "INFO",
+			Message:        "cli backup sentinel",
+			Attributes:     json.RawMessage(`{"cli":true}`),
+		}},
+	})
+	b, err := model.ValidateNative(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitNative(context.Background(), model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_demo_api"}, b, len(raw)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 0644 key file -> must fail closed.
+	keyBytes := make([]byte, 32)
+	if _, err := rand.Read(keyBytes); err != nil {
+		t.Fatal(err)
+	}
+	badKeyFile := filepath.Join(base, "bad.key")
+	if err := os.WriteFile(badKeyFile, []byte(hex.EncodeToString(keyBytes)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runBackupCLI([]string{"-state", stateDir, "-dest", backupDir, "-key-file", badKeyFile}, &out); err == nil {
+		t.Fatal("expected insecure 0644 key file to fail")
+	}
+
+	// Create 0600 key file -> backup succeeds while live Store holds the lock!
+	keyFile := filepath.Join(base, "backup.key")
+	if err := os.WriteFile(keyFile, []byte(hex.EncodeToString(keyBytes)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := runBackupCLI([]string{"-state", stateDir, "-dest", backupDir, "-key-file", keyFile, "-name", "cli-test"}, &out); err != nil {
+		t.Fatalf("runBackupCLI failed: %v", err)
+	}
+	var man sqlite.BackupManifest
+	if err := json.Unmarshal(out.Bytes(), &man); err != nil {
+		t.Fatalf("parse backup cli json: %v (%s)", err, out.String())
+	}
+	if !man.Encrypted || man.Sentinels.Logs != 1 || man.Sentinels.Watermark != 1 {
+		t.Fatalf("unexpected backup manifest: %+v", man)
+	}
+
+	// Run restore CLI into isolated directory -> succeeds and rotates cursor_epoch.
+	out.Reset()
+	manPath := filepath.Join(backupDir, man.ManifestFile)
+	if err := runRestoreCLI([]string{"-manifest", manPath, "-target-state", restoreDir, "-key-file", keyFile}, &out); err != nil {
+		t.Fatalf("runRestoreCLI failed: %v", err)
+	}
+	var rep sqlite.RestoreReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("parse restore cli json: %v (%s)", err, out.String())
+	}
+	if !rep.IntegrityOK || !rep.ForeignKeysOK || !rep.FTSOK || rep.Sentinels.Logs != 1 || rep.OldCursorEpoch == rep.NewCursorEpoch {
+		t.Fatalf("unexpected restore report: %+v", rep)
+	}
+
+	// Re-running restore into the same non-empty directory must fail closed.
+	out.Reset()
+	if err := runRestoreCLI([]string{"-manifest", manPath, "-target-state", restoreDir, "-key-file", keyFile}, &out); err == nil {
+		t.Fatal("expected restore onto non-empty dir to fail")
 	}
 }

@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,21 +24,25 @@ import (
 )
 
 type cliConfig struct {
-	stateDir         string
-	listen           string
-	origin           string
-	tlsCert          string
-	tlsKey           string
-	oidcIssuer       string
-	oidcClientID     string
-	oidcSecretFile   string
-	oidcAudience     string
-	oidcAuthURL      string
-	oidcTokenURL     string
-	oidcJWKSURL      string
-	oidcDiscoveryURL string
-	bootstrapSub     string
-	bootstrapWS      string
+	stateDir           string
+	listen             string
+	origin             string
+	tlsCert            string
+	tlsKey             string
+	oidcIssuer         string
+	oidcClientID       string
+	oidcSecretFile     string
+	oidcAudience       string
+	oidcAuthURL        string
+	oidcTokenURL       string
+	oidcJWKSURL        string
+	oidcDiscoveryURL   string
+	bootstrapSub       string
+	bootstrapWS        string
+	retentionInterval  time.Duration
+	checkpointInterval time.Duration
+	diskReserveBytes   int64
+	diskReservePercent float64
 }
 
 func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err error) {
@@ -74,23 +80,153 @@ func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err err
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "backup":
+			if err := runBackupCLI(os.Args[2:], os.Stdout); err != nil {
+				slog.Error("backup failed", "err", err.Error())
+				os.Exit(1)
+			}
+			return
+		case "restore":
+			if err := runRestoreCLI(os.Args[2:], os.Stdout); err != nil {
+				slog.Error("restore failed", "err", err.Error())
+				os.Exit(1)
+			}
+			return
+		case "serve":
+			runServe(os.Args[2:])
+			return
+		}
+	}
+	runServe(os.Args[1:])
+}
+
+func runBackupCLI(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var (
+		stateDir     string
+		destDir      string
+		stagingDir   string
+		keyFile      string
+		backupName   string
+		timeout      time.Duration
+		pagesPerStep int
+	)
+	fs.StringVar(&stateDir, "state", "", "absolute private 0700 state directory containing ledge.db")
+	fs.StringVar(&destDir, "dest", "", "absolute private 0700 destination directory for encrypted backup")
+	fs.StringVar(&stagingDir, "staging", "", "optional private 0700 staging directory (defaults to -dest)")
+	fs.StringVar(&keyFile, "key-file", "", "private 0600 file containing 32-byte raw or 64-char hex encryption key")
+	fs.StringVar(&backupName, "name", "", "optional snapshot base name")
+	fs.DurationVar(&timeout, "timeout", 5*time.Minute, "overall backup timeout")
+	fs.IntVar(&pagesPerStep, "pages-per-step", 64, "SQLite backup pages per incremental step")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if stateDir == "" || !filepath.IsAbs(stateDir) {
+		return errors.New("-state must be an absolute path")
+	}
+	if destDir == "" || !filepath.IsAbs(destDir) {
+		return errors.New("-dest must be an absolute path")
+	}
+	if stagingDir != "" && !filepath.IsAbs(stagingDir) {
+		return errors.New("-staging must be an absolute path")
+	}
+	if keyFile == "" {
+		return errors.New("-key-file is required")
+	}
+	key, err := sqlite.ParseBackupKeyFile(keyFile)
+	if err != nil {
+		return err
+	}
+	dbPath := filepath.Join(stateDir, "ledge.db")
+	ctx, cancel := context.WithTimeout(context.Background(), timeout+5*time.Second)
+	defer cancel()
+	man, err := sqlite.OnlineBackupFile(ctx, dbPath, sqlite.BackupConfig{
+		DestDir:      destDir,
+		StagingDir:   stagingDir,
+		Key:          key,
+		PagesPerStep: pagesPerStep,
+		Timeout:      timeout,
+		BackupName:   backupName,
+	})
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(man)
+}
+
+func runRestoreCLI(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var (
+		manifestPath string
+		snapshotPath string
+		targetDir    string
+		keyFile      string
+	)
+	fs.StringVar(&manifestPath, "manifest", "", "path to verified backup .manifest.json")
+	fs.StringVar(&snapshotPath, "snapshot", "", "optional path to encrypted snapshot file (defaults to manifest snapshot_file)")
+	fs.StringVar(&targetDir, "target-state", "", "absolute clean isolated 0700 state directory (must not contain existing DB/sidecars)")
+	fs.StringVar(&keyFile, "key-file", "", "private 0600 file containing 32-byte raw or 64-char hex encryption key")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if manifestPath == "" {
+		return errors.New("-manifest is required")
+	}
+	if targetDir == "" || !filepath.IsAbs(targetDir) {
+		return errors.New("-target-state must be an absolute path")
+	}
+	if keyFile == "" {
+		return errors.New("-key-file is required")
+	}
+	key, err := sqlite.ParseBackupKeyFile(keyFile)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	rep, err := sqlite.RestoreFromBackup(ctx, sqlite.RestoreConfig{
+		ManifestPath: manifestPath,
+		SnapshotPath: snapshotPath,
+		TargetDir:    targetDir,
+		Key:          key,
+	})
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(rep)
+}
+
+func runServe(args []string) {
 	var cfg cliConfig
-	flag.StringVar(&cfg.stateDir, "state", "", "absolute private 0700 state directory outside repo")
-	flag.StringVar(&cfg.listen, "listen", "127.0.0.1:8787", "listen address (non-loopback requires TLS + OIDC)")
-	flag.StringVar(&cfg.origin, "origin", "", "public origin (defaults to http://<listen> on loopback)")
-	flag.StringVar(&cfg.tlsCert, "tls-cert", "", "TLS certificate file path")
-	flag.StringVar(&cfg.tlsKey, "tls-key", "", "TLS private key file path")
-	flag.StringVar(&cfg.oidcIssuer, "oidc-issuer", "", "OIDC issuer https URL")
-	flag.StringVar(&cfg.oidcClientID, "oidc-client-id", "", "OIDC client ID")
-	flag.StringVar(&cfg.oidcSecretFile, "oidc-client-secret-file", "", "optional 0600 file containing OIDC client secret")
-	flag.StringVar(&cfg.oidcAudience, "oidc-audience", "", "optional expected OIDC audience (defaults to client ID)")
-	flag.StringVar(&cfg.oidcAuthURL, "oidc-auth-url", "", "optional explicit OIDC authorization endpoint")
-	flag.StringVar(&cfg.oidcTokenURL, "oidc-token-url", "", "optional explicit OIDC token endpoint")
-	flag.StringVar(&cfg.oidcJWKSURL, "oidc-jwks-url", "", "optional explicit OIDC JWKS endpoint")
-	flag.StringVar(&cfg.oidcDiscoveryURL, "oidc-discovery-url", "", "optional explicit OIDC discovery URL")
-	flag.StringVar(&cfg.bootstrapSub, "bootstrap-operator-sub", "", "optional OIDC subject to allowlist as workspace operator")
-	flag.StringVar(&cfg.bootstrapWS, "bootstrap-workspace", "ws_demo_a", "workspace ID for bootstrap operator")
-	flag.Parse()
+	fs := flag.NewFlagSet("ledge", flag.ExitOnError)
+	fs.StringVar(&cfg.stateDir, "state", "", "absolute private 0700 state directory outside repo")
+	fs.StringVar(&cfg.listen, "listen", "127.0.0.1:8787", "listen address (non-loopback requires TLS + OIDC)")
+	fs.StringVar(&cfg.origin, "origin", "", "public origin (defaults to http://<listen> on loopback)")
+	fs.StringVar(&cfg.tlsCert, "tls-cert", "", "TLS certificate file path")
+	fs.StringVar(&cfg.tlsKey, "tls-key", "", "TLS private key file path")
+	fs.StringVar(&cfg.oidcIssuer, "oidc-issuer", "", "OIDC issuer https URL")
+	fs.StringVar(&cfg.oidcClientID, "oidc-client-id", "", "OIDC client ID")
+	fs.StringVar(&cfg.oidcSecretFile, "oidc-client-secret-file", "", "optional 0600 file containing OIDC client secret")
+	fs.StringVar(&cfg.oidcAudience, "oidc-audience", "", "optional expected OIDC audience (defaults to client ID)")
+	fs.StringVar(&cfg.oidcAuthURL, "oidc-auth-url", "", "optional explicit OIDC authorization endpoint")
+	fs.StringVar(&cfg.oidcTokenURL, "oidc-token-url", "", "optional explicit OIDC token endpoint")
+	fs.StringVar(&cfg.oidcJWKSURL, "oidc-jwks-url", "", "optional explicit OIDC JWKS endpoint")
+	fs.StringVar(&cfg.oidcDiscoveryURL, "oidc-discovery-url", "", "optional explicit OIDC discovery URL")
+	fs.StringVar(&cfg.bootstrapSub, "bootstrap-operator-sub", "", "optional OIDC subject to allowlist as workspace operator")
+	fs.StringVar(&cfg.bootstrapWS, "bootstrap-workspace", "ws_demo_a", "workspace ID for bootstrap operator")
+	fs.DurationVar(&cfg.retentionInterval, "retention-interval", time.Minute, "background retention worker interval")
+	fs.DurationVar(&cfg.checkpointInterval, "checkpoint-interval", 5*time.Second, "background checkpoint worker interval")
+	fs.Int64Var(&cfg.diskReserveBytes, "disk-reserve-bytes", 100<<20, "minimum free disk bytes before disk guard rejects ingest")
+	fs.Float64Var(&cfg.diskReservePercent, "disk-reserve-percent", 20.0, "minimum free disk percentage before disk guard rejects ingest")
+	_ = fs.Parse(args)
 
 	isLoopback, useTLS, err := validateStartupConfig(cfg)
 	if err != nil {
@@ -127,6 +263,25 @@ func main() {
 	if err := store.Probe(ctx); err != nil {
 		fatal("db probe")
 	}
+
+	retCfg := sqlite.DefaultRetentionConfig()
+	if cfg.retentionInterval > 0 {
+		retCfg.Interval = cfg.retentionInterval
+	}
+	store.SetRetentionConfig(retCfg)
+
+	cpCfg := sqlite.DefaultCheckpointConfig()
+	if cfg.checkpointInterval > 0 {
+		cpCfg.Interval = cfg.checkpointInterval
+	}
+	if cfg.diskReserveBytes >= 0 {
+		cpCfg.MinFreeDiskBytes = cfg.diskReserveBytes
+	}
+	if cfg.diskReservePercent >= 0 {
+		cpCfg.MinFreeDiskPercent = cfg.diskReservePercent
+	}
+	store.SetCheckpointConfig(cpCfg)
+	store.StartBackgroundMaintenance()
 
 	srvCfg := server.Config{
 		Origin: cfg.origin,

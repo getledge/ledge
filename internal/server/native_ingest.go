@@ -58,6 +58,10 @@ func (s *Server) nativeIngest(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, sqlite.ErrUnauthorized):
 			s.diag.authDenied.Add(1)
 			safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
+		case errors.Is(err, sqlite.ErrDiskGuard), errors.Is(err, sqlite.ErrStoragePressure):
+			s.diag.storagePressureRejected.Add(1)
+			w.Header().Set("Retry-After", "5")
+			safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		case errors.Is(err, sqlite.ErrBusy):
 			w.Header().Set("Retry-After", "5")
 			safeError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)

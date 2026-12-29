@@ -51,6 +51,10 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	receipt, err := s.store.Commit(r.Context(), scope, batch)
 	if err != nil {
 		switch {
+		case errors.Is(err, sqlite.ErrDiskGuard), errors.Is(err, sqlite.ErrStoragePressure):
+			s.diag.storagePressureRejected.Add(1)
+			w.Header().Set("Retry-After", "5")
+			skeletonError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		case errors.Is(err, sqlite.ErrBusy):
 			w.Header().Set("Retry-After", "5")
 			skeletonError(w, http.StatusServiceUnavailable, "busy", "Service busy", true)

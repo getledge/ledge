@@ -71,12 +71,37 @@ type SourceToken struct {
 
 // StoreDiagnostics reports non-secret bounded operational state.
 type StoreDiagnostics struct {
-	WriterQueuedJobs  int    `json:"writer_queued_jobs"`
-	WriterQueuedBytes int    `json:"writer_queued_bytes"`
-	ReadersInUse      int    `json:"readers_in_use"`
-	ReadersOpen       int    `json:"readers_open"`
-	SQLiteVersion     string `json:"sqlite_version"`
-	FTS5Enabled       bool   `json:"fts5_enabled"`
+	WriterQueuedJobs            int     `json:"writer_queued_jobs"`
+	WriterQueuedBytes           int     `json:"writer_queued_bytes"`
+	ReadersInUse                int     `json:"readers_in_use"`
+	ReadersOpen                 int     `json:"readers_open"`
+	SQLiteVersion               string  `json:"sqlite_version"`
+	FTS5Enabled                 bool    `json:"fts5_enabled"`
+	RetentionLagSeconds         int64   `json:"retention_lag_seconds"`
+	RetentionAlarm              bool    `json:"retention_alarm"`
+	RetentionDeletedLogsTotal   int64   `json:"retention_deleted_logs_total"`
+	RetentionDeletedReceiptsTot int64   `json:"retention_deleted_receipts_total"`
+	WALSizeBytes                int64   `json:"wal_size_bytes"`
+	WALBusy                     bool    `json:"wal_busy"`
+	WALLogFrames                int64   `json:"wal_log_frames"`
+	WALCheckpointedFrames       int64   `json:"wal_checkpointed_frames"`
+	CheckpointLagSeconds        int64   `json:"checkpoint_lag_seconds"`
+	LastCheckpointOK            bool    `json:"last_checkpoint_ok"`
+	OldestActiveReaderAgeMs     int64   `json:"oldest_active_reader_age_ms"`
+	ReaderPauseCount            int64   `json:"reader_pause_count"`
+	FreelistPages               int64   `json:"freelist_pages"`
+	PageCount                   int64   `json:"page_count"`
+	PageSize                    int64   `json:"page_size"`
+	DBSizeBytes                 int64   `json:"db_size_bytes"`
+	FreeDiskBytes               int64   `json:"free_disk_bytes"`
+	TotalDiskBytes              int64   `json:"total_disk_bytes"`
+	FreeDiskPercent             float64 `json:"free_disk_percent"`
+	DiskGuardActive             bool    `json:"disk_guard_active"`
+	WALHardCapActive            bool    `json:"wal_hard_cap_active"`
+	LastBackupOK                bool    `json:"last_backup_ok"`
+	BackupAgeSeconds            int64   `json:"backup_age_seconds"`
+	BackupAgeAlarm              bool    `json:"backup_age_alarm"`
+	LastBackupRestarts          int     `json:"last_backup_restarts"`
 }
 
 func (s *Store) ensureAuthSchema(ctx context.Context) error {
@@ -733,6 +758,9 @@ func (s *Store) Diagnostics(ctx context.Context) (StoreDiagnostics, error) {
 		d.ReadersInUse = st.InUse
 		d.ReadersOpen = st.OpenConnections
 	}
+	if s.readers != nil {
+		d.OldestActiveReaderAgeMs = s.readers.oldestAgeMs(time.Now())
+	}
 	err := s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
 		if err := conn.QueryRowContext(ctx, `SELECT sqlite_version()`).Scan(&d.SQLiteVersion); err != nil {
 			return err
@@ -742,11 +770,47 @@ func (s *Store) Diagnostics(ctx context.Context) (StoreDiagnostics, error) {
 			return err
 		}
 		d.FTS5Enabled = fts5 == 1
+		if err := conn.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&d.FreelistPages); err != nil {
+			return err
+		}
+		if err := conn.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&d.PageCount); err != nil {
+			return err
+		}
+		if err := conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&d.PageSize); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
 		return StoreDiagnostics{}, err
 	}
+	d.DBSizeBytes = fileSizeBytes(s.dbPath)
+	if s.retention != nil {
+		s.retention.mu.Lock()
+		d.RetentionLagSeconds = s.retention.lagSeconds
+		d.RetentionAlarm = s.retention.alarmActive
+		d.RetentionDeletedLogsTotal = s.retention.totalDeletedLogs
+		d.RetentionDeletedReceiptsTot = s.retention.totalDeletedReceipts
+		s.retention.mu.Unlock()
+	}
+	if s.ckpt != nil {
+		walBytes, disk, freePct, diskGuard, walHard := s.evaluateDiskAndWAL()
+		d.WALSizeBytes = walBytes
+		d.FreeDiskBytes = disk.FreeBytes
+		d.TotalDiskBytes = disk.TotalBytes
+		d.FreeDiskPercent = freePct
+		d.DiskGuardActive = diskGuard
+		d.WALHardCapActive = walHard
+		d.CheckpointLagSeconds = int64(s.checkpointLagDuration() / time.Second)
+		s.ckpt.mu.Lock()
+		d.WALBusy = s.ckpt.walBusy
+		d.WALLogFrames = s.ckpt.walLogFrames
+		d.WALCheckpointedFrames = s.ckpt.walCheckpointedFrames
+		d.LastCheckpointOK = s.ckpt.lastCheckpointOK
+		d.ReaderPauseCount = s.ckpt.readerPauseCount
+		s.ckpt.mu.Unlock()
+	}
+	d.LastBackupOK, d.BackupAgeSeconds, d.BackupAgeAlarm, d.LastBackupRestarts = s.backupDiagnostics()
 	return d, nil
 }
 

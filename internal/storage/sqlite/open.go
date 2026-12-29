@@ -29,6 +29,10 @@ type Store struct {
 	clock     atomic.Value // func() time.Time
 	authClock atomic.Value // func() time.Time
 	fault     atomic.Int32
+	readers   *readerGate
+	retention *retentionState
+	ckpt      *checkpointState
+	backup    *backupState
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -45,7 +49,15 @@ func Open(path string) (*Store, error) {
 		return nil, ErrOpen
 	}
 
-	s := &Store{writer: w, lock: f, dbPath: path}
+	s := &Store{
+		writer:    w,
+		lock:      f,
+		dbPath:    path,
+		readers:   newReaderGate(),
+		retention: newRetentionState(),
+		ckpt:      newCheckpointState(),
+		backup:    newBackupState(),
+	}
 	s.clock.Store(func() time.Time { return time.Now() })
 	s.authClock.Store(func() time.Time { return time.Now() })
 	if err := s.migrate(context.Background()); err != nil {
@@ -156,6 +168,7 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) close() error {
+	s.StopBackgroundMaintenance()
 	if s.sched != nil {
 		s.sched.stop()
 	}

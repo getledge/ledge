@@ -22,6 +22,9 @@ func (s *Store) CommitOTLP(ctx context.Context, scope model.Scope, tokenHash str
 	if payloadBytes < 1 {
 		payloadBytes = 1
 	}
+	if err := s.checkIngestAllowed(); err != nil {
+		return 0, err
+	}
 	var accepted int
 	err := s.submit(ctx, scope.WorkspaceID+"/"+scope.SourceID, payloadBytes, classIngest, func(ctx context.Context) error {
 		var err error
@@ -31,6 +34,7 @@ func (s *Store) CommitOTLP(ctx context.Context, scope model.Scope, tokenHash str
 	if err != nil {
 		return 0, err
 	}
+	s.noteWriteCommit()
 	return accepted, nil
 }
 
@@ -47,7 +51,7 @@ func (s *Store) commitOTLPRetry(ctx context.Context, scope model.Scope, tokenHas
 		if err == nil {
 			return n, nil
 		}
-		if errors.Is(err, errKilled) || errors.Is(err, ErrUnauthorized) || errors.Is(err, model.ErrValidation) {
+		if errors.Is(err, errKilled) || errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrDiskGuard) || errors.Is(err, ErrStoragePressure) || errors.Is(err, model.ErrValidation) {
 			return 0, err
 		}
 		if !isBusy(err) {

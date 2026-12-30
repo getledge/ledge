@@ -371,10 +371,10 @@ func derefString(p *string) string {
 	return *p
 }
 
-func maybeTrackEventErrorTx(ctx context.Context, tx *sql.Tx, scope model.Scope, ingestID, seenAtMicros int64, e *model.Event) error {
+func maybeTrackEventErrorTx(ctx context.Context, tx *sql.Tx, scope model.Scope, ingestID, seenAtMicros int64, e *model.Event) (*ErrorTransition, error) {
 	info, ok := ExtractErrorInfo(scope.SourceID, e.SeverityNumber, e.Message, e.Attributes)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	return upsertErrorIssueTx(ctx, tx, scope.WorkspaceID, scope.SourceID, ingestID, seenAtMicros, e.SeverityNumber, derefString(e.TraceID), info)
 }
@@ -387,14 +387,16 @@ func upsertErrorIssueTx(
 	severity int,
 	traceID string,
 	info ErrorInfo,
-) error {
+) (*ErrorTransition, error) {
 	fp, issueID := ComputeErrorFingerprint(sourceID, info.ExceptionType, info.Culprit, info.Title)
 
-	var existingID string
+	var existingID, existingStatus string
+	var existingSev int
+	var existingOcc, existingReg int64
 	err := tx.QueryRowContext(ctx,
-		`SELECT issue_id FROM error_issues WHERE workspace_id = ? AND fingerprint = ?`,
+		`SELECT issue_id, status, severity, occurrence_count, regression_count FROM error_issues WHERE workspace_id = ? AND fingerprint = ?`,
 		workspaceID, fp,
-	).Scan(&existingID)
+	).Scan(&existingID, &existingStatus, &existingSev, &existingOcc, &existingReg)
 	if err == nil {
 		_, err = tx.ExecContext(ctx,
 			`UPDATE error_issues SET
@@ -412,10 +414,35 @@ func upsertErrorIssueTx(
 			info.Title, info.Culprit, severity, seenAtMicros, ingestID, traceID,
 			workspaceID, fp,
 		)
-		return err
+		if err != nil {
+			return nil, err
+		}
+		if existingStatus == ErrorStatusResolved {
+			sev := severity
+			if existingSev > sev {
+				sev = existingSev
+			}
+			return &ErrorTransition{
+				Kind:            AlertKindErrorRegression,
+				WorkspaceID:     workspaceID,
+				SourceID:        sourceID,
+				IssueID:         existingID,
+				Fingerprint:     fp,
+				ExceptionType:   info.ExceptionType,
+				Title:           info.Title,
+				Culprit:         info.Culprit,
+				Severity:        sev,
+				OccurrenceCount: existingOcc + 1,
+				RegressionCount: existingReg + 1,
+				SampleIngestID:  ingestID,
+				SampleTraceID:   traceID,
+				SeenAtMicros:    seenAtMicros,
+			}, nil
+		}
+		return nil, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return nil, err
 	}
 
 	var count int
@@ -423,7 +450,7 @@ func upsertErrorIssueTx(
 		`SELECT COUNT(*) FROM error_issues WHERE workspace_id = ?`,
 		workspaceID,
 	).Scan(&count); err != nil {
-		return err
+		return nil, err
 	}
 	if count >= maxErrorIssuesPerWorkspace {
 		evict := count - maxErrorIssuesPerWorkspace + 1
@@ -437,7 +464,7 @@ func upsertErrorIssueTx(
 			 )`,
 			workspaceID, workspaceID, evict,
 		); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -452,7 +479,25 @@ func upsertErrorIssueTx(
 		info.Title, info.Culprit, severity,
 		seenAtMicros, seenAtMicros, ingestID, traceID,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return &ErrorTransition{
+		Kind:            AlertKindErrorNew,
+		WorkspaceID:     workspaceID,
+		SourceID:        sourceID,
+		IssueID:         issueID,
+		Fingerprint:     fp,
+		ExceptionType:   info.ExceptionType,
+		Title:           info.Title,
+		Culprit:         info.Culprit,
+		Severity:        severity,
+		OccurrenceCount: 1,
+		RegressionCount: 0,
+		SampleIngestID:  ingestID,
+		SampleTraceID:   traceID,
+		SeenAtMicros:    seenAtMicros,
+	}, nil
 }
 
 func scanErrorIssue(scanner interface{ Scan(...any) error }) (ErrorIssue, error) {

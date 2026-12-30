@@ -452,10 +452,23 @@ main{max-width:1600px;margin:0 auto;padding:0}
 .btn-link-primary{display:block;text-align:center;text-decoration:none;background:var(--accent-btn);color:#fff;border:1px solid var(--accent);border-radius:5px;padding:8px 12px;font-weight:700;font-size:12.5px}
 .btn-link-primary:hover{background:#1658ab}
 
+/* Alerts Console */
+.alerts-grid{display:flex;flex-direction:column;gap:14px}
+.alert-create-form{padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.alert-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px 10px;align-items:end}
+.alert-form-grid input,.alert-form-grid select{width:100%}
+.alert-span-2{grid-column:span 2}
+.alert-form-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-top:4px}
+.alert-actions{display:inline-flex;flex-wrap:wrap;gap:5px;justify-content:flex-end}
+.cell-url{font-size:11px;word-break:break-all;max-width:300px}
+.alert-err-text{color:#ffa8a8}
+.mono-nowrap{font-family:var(--font-mono);white-space:nowrap;font-size:11px}
+
 @media(max-width:480px){
 header.topbar{padding:0 8px}
 .page-shell{padding:10px}
 .content{padding:10px}
 .log-rows .log-time{white-space:normal;flex-basis:auto}
 .log-rows .message{flex:1 1 100%}
+.alert-span-2{grid-column:span 1}
 }

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/scott/ledge/internal/alerts"
 	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
@@ -39,6 +40,7 @@ type Config struct {
 	ReadToken       string
 	WriteToken      string
 	OIDC            *OIDCConfig
+	Alerts          *alerts.Engine
 	RateLimitPerSec float64
 	RateBurst       int
 }
@@ -54,6 +56,7 @@ type diagCounters struct {
 
 type Server struct {
 	store             *sqlite.Store
+	alerts            *alerts.Engine
 	hasLocal          bool
 	hasOwnerAuth      bool
 	readHash          [32]byte
@@ -170,6 +173,7 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 
 	var srv Server
 	srv.store = store
+	srv.alerts = cfg.Alerts
 	srv.origin = u.String()
 	srv.host = u.Host
 	srv.isHTTPS = isHTTPS
@@ -228,4 +232,18 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 	}
 
 	return &srv, nil
+}
+
+// Close gracefully stops any attached background alert engine.
+func (s *Server) Close() {
+	if s.alerts != nil {
+		s.alerts.Close()
+	}
+}
+
+func (s *Server) allowLoopbackWebhooks() bool {
+	if s.alerts != nil {
+		return s.alerts.AllowLoopbackHTTP()
+	}
+	return s.hasLocal
 }

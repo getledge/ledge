@@ -53,16 +53,18 @@ func DefaultRetentionConfig() RetentionConfig {
 
 // RetentionResult reports the bounded work done by one RetainOnce pass.
 type RetentionResult struct {
-	DeletedLogs        int
-	DeletedReceipts    int
-	DeletedErrorIssues int
-	HasMoreLogs        bool
-	HasMoreReceipts    bool
-	HasMoreErrorIssues bool
-	LagSeconds         int64
-	AlarmActive        bool
-	Duration           time.Duration
-	ReceiptsRetained   int64
+	DeletedLogs            int
+	DeletedReceipts        int
+	DeletedErrorIssues     int
+	DeletedAlertDeliveries int
+	HasMoreLogs            bool
+	HasMoreReceipts        bool
+	HasMoreErrorIssues     bool
+	HasMoreAlertDeliveries bool
+	LagSeconds             int64
+	AlarmActive            bool
+	Duration               time.Duration
+	ReceiptsRetained       int64
 }
 
 type retentionState struct {
@@ -266,6 +268,59 @@ func (s *Store) RetainOnce(ctx context.Context) (RetentionResult, error) {
 		s.noteWriteCommit()
 	}
 
+	// 2c. Separately prune <=1,000 expired alert_deliveries where created_at < cutoff.
+	if err := s.SubmitMaintenance(ctx, 1, func(ctx context.Context) error {
+		tx, err := s.writer.BeginTx(ctx, nil)
+		if err != nil {
+			if isBusy(err) {
+				return ErrBusy
+			}
+			return err
+		}
+		defer tx.Rollback()
+
+		r, err := tx.ExecContext(ctx,
+			`DELETE FROM alert_deliveries WHERE rowid IN (
+				SELECT rowid FROM alert_deliveries
+				WHERE created_at < ?
+				LIMIT ?
+			)`,
+			cutoff, cfg.ChunkSize,
+		)
+		if err != nil {
+			if isBusy(err) {
+				return ErrBusy
+			}
+			return err
+		}
+		n, err := r.RowsAffected()
+		if err != nil {
+			return err
+		}
+		res.DeletedAlertDeliveries = int(n)
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM alert_cooldowns WHERE rowid IN (
+				SELECT rowid FROM alert_cooldowns
+				WHERE last_sent_at < ?
+				LIMIT ?
+			)`,
+			cutoff, cfg.ChunkSize,
+		); err != nil {
+			if isBusy(err) {
+				return ErrBusy
+			}
+			return err
+		}
+		return tx.Commit()
+	}); err != nil {
+		s.refreshRetentionLagBestEffort(ctx, &res)
+		res.Duration = time.Since(start)
+		return res, err
+	}
+	if res.DeletedAlertDeliveries > 0 {
+		s.noteWriteCommit()
+	}
+
 	// 3. Measure remaining retention lag using idx_logs_retention and count retained receipts.
 	lagSec, alarm, hasMoreLogs, receiptsRetained, err := s.measureRetentionState(ctx, cutoff, cfg.LagAlarmThreshold)
 	if err != nil {
@@ -274,6 +329,7 @@ func (s *Store) RetainOnce(ctx context.Context) (RetentionResult, error) {
 		}
 		res.HasMoreReceipts = res.DeletedReceipts >= cfg.ChunkSize
 		res.HasMoreErrorIssues = res.DeletedErrorIssues >= cfg.ChunkSize
+		res.HasMoreAlertDeliveries = res.DeletedAlertDeliveries >= cfg.ChunkSize
 		res.Duration = time.Since(start)
 		return res, err
 	}
@@ -282,6 +338,7 @@ func (s *Store) RetainOnce(ctx context.Context) (RetentionResult, error) {
 	res.HasMoreLogs = hasMoreLogs
 	res.HasMoreReceipts = res.DeletedReceipts >= cfg.ChunkSize
 	res.HasMoreErrorIssues = res.DeletedErrorIssues >= cfg.ChunkSize
+	res.HasMoreAlertDeliveries = res.DeletedAlertDeliveries >= cfg.ChunkSize
 	res.ReceiptsRetained = receiptsRetained
 	res.Duration = time.Since(start)
 
@@ -479,7 +536,7 @@ func (s *Store) runRetentionTick(stopCh <-chan struct{}, cfg RetentionConfig) {
 			return
 		}
 		elapsedWork += res.Duration
-		if !res.HasMoreLogs && !res.HasMoreReceipts && !res.HasMoreErrorIssues {
+		if !res.HasMoreLogs && !res.HasMoreReceipts && !res.HasMoreErrorIssues && !res.HasMoreAlertDeliveries {
 			return
 		}
 		if cfg.ChunkBudget > 0 && elapsedWork >= cfg.ChunkBudget {

@@ -1,0 +1,266 @@
+{{define "alerts-page"}}
+<!DOCTYPE html>
+<html lang="en" hx-history="false" hx-push-url="false" hx-replace-url="false">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin">
+<meta name="htmx-config" content='{"selfRequestsOnly":true,"allowEval":false,"allowScriptTags":false,"reportValidityOfForms":true,"timeout":5000,"historyCacheSize":0,"historyRestoreAsHxRequest":false,"includeIndicatorStyles":false,"attributesToSettle":["class"]}'>
+<title>Ledge - Alerts</title>
+<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/htmx.min.js" defer></script>
+</head>
+<body>
+<a class="skiplink" href="#alerts-page">Skip to main content</a>
+{{template "topbar" .}}
+<main id="alerts-page" tabindex="-1">
+{{template "alerts-main" .}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "alerts-main"}}
+<div id="alerts-main" class="page-shell">
+<div class="page-head">
+<div>
+<h2 class="page-title">Webhook Alerts</h2>
+<p class="page-sub">Post-commit error issue notifications, scheduled saved-view threshold/absence rules, HMAC-SHA256 signing, and SSRF-hardened delivery.</p>
+</div>
+<div class="page-head-actions">
+<span class="badge b-info">{{len .Rules}} / 32 rules</span>
+{{if .AllowLoopbackHTTP}}<span class="badge b-warn">Loopback HTTP enabled (dev)</span>{{else}}<span class="badge b-ok">HTTPS only · SSRF guarded</span>{{end}}
+</div>
+</div>
+{{if .Notice}}<p id="alerts-notice" class="notice-banner" role="status" aria-live="polite">{{.Notice}}</p>{{end}}
+
+<div class="alerts-grid">
+<section class="card alerts-rules-card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Configured Alert Rules</h3>
+<span class="badge b-info">{{len .Rules}} total</span>
+</div>
+<span class="meta-muted">Workspace {{.WorkspaceID}}</span>
+</div>
+{{if .Rules}}
+<div class="table-wrap">
+<table class="data-table">
+<thead>
+<tr>
+<th>Rule</th>
+<th>Condition</th>
+<th>Webhook</th>
+<th>Status</th>
+{{if .IsOperator}}<th class="col-right">Actions</th>{{end}}
+</tr>
+</thead>
+<tbody>
+{{range .Rules}}
+<tr data-rule-id="{{.RuleID}}">
+<td>
+<div class="mono-strong">{{.Name}}</div>
+<div class="cell-sub"><code>{{.RuleID}}</code> · <span class="badge b-purple">{{.Kind}}</span></div>
+</td>
+<td>
+{{if or (eq .Kind "error_new") (eq .Kind "error_regression")}}
+<div>Min severity: <span class="severity {{sevClass .MinSeverity}}">{{.MinSeverityLabel}}</span></div>
+<div class="cell-sub">Source: {{if .SourceID}}<code>{{.SourceID}}</code>{{else}}all sources{{end}} · cooldown {{.CooldownSeconds}}s</div>
+{{else if eq .Kind "saved_view_threshold"}}
+<div>View: <code>{{.ViewName}}</code> · count &ge; <strong>{{.Threshold}}</strong></div>
+<div class="cell-sub">Window {{.WindowMinutes}}m · cooldown {{.CooldownSeconds}}s</div>
+{{else}}
+<div>View: <code>{{.ViewName}}</code> · absence (0 events)</div>
+<div class="cell-sub">Window {{.WindowMinutes}}m · cooldown {{.CooldownSeconds}}s</div>
+{{end}}
+</td>
+<td>
+<div class="cell-url"><code>{{.WebhookURL}}</code></div>
+<div class="cell-sub">
+<span class="badge b-info">{{.WebhookFormat}}</span>
+{{if .HasSigningSecret}}<span class="badge b-ok">HMAC-SHA256</span>{{else}}<span class="badge">unsigned</span>{{end}}
+</div>
+</td>
+<td>
+<div>
+{{if .Enabled}}<span class="badge b-ok">enabled</span>{{else}}<span class="badge b-warn">disabled</span>{{end}}
+{{if eq .LastStatus "sent"}}<span class="badge b-ok">last: sent</span>{{else if eq .LastStatus "failed"}}<span class="badge b-danger">last: failed</span>{{else if eq .LastStatus "skipped_cooldown"}}<span class="badge b-warn">cooldown</span>{{else if .LastStatus}}<span class="badge">{{.LastStatus}}</span>{{end}}
+</div>
+{{if .LastFiredAt}}<div class="cell-sub">Fired: {{formatUTC .LastFiredAt "2006-01-02 15:04:05"}} UTC</div>{{end}}
+{{if .LastError}}<div class="cell-sub alert-err-text">{{.LastError}}</div>{{end}}
+</td>
+{{if $.IsOperator}}
+<td class="col-right">
+<div class="alert-actions">
+<form class="inline-form" method="POST" action="/alerts/test" hx-post="/alerts/test" hx-target="#alerts-main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="rule_id" value="{{.RuleID}}">
+<button type="submit" class="btn-accent btn-xs" id="test-{{.RuleID}}">Test</button>
+</form>
+<form class="inline-form" method="POST" action="/alerts/toggle" hx-post="/alerts/toggle" hx-target="#alerts-main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="rule_id" value="{{.RuleID}}">
+<input type="hidden" name="enabled" value="{{if .Enabled}}0{{else}}1{{end}}">
+<button type="submit" class="btn-secondary btn-xs" id="toggle-{{.RuleID}}">{{if .Enabled}}Disable{{else}}Enable{{end}}</button>
+</form>
+<form class="inline-form" method="POST" action="/alerts/delete" hx-post="/alerts/delete" hx-target="#alerts-main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="rule_id" value="{{.RuleID}}">
+<button type="submit" class="btn-danger btn-xs" id="delete-{{.RuleID}}">Delete</button>
+</form>
+</div>
+</td>
+{{end}}
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<div class="empty-state">
+<p class="no-results">No alert rules configured for this workspace.</p>
+</div>
+{{end}}
+</section>
+
+{{if .IsOperator}}
+<section class="card alerts-create-card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Create Alert Rule</h3>
+</div>
+<span class="meta-muted">Operators only · CSRF-protected</span>
+</div>
+<form class="alert-create-form" method="POST" action="/alerts/create" hx-post="/alerts/create" hx-target="#alerts-main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<div class="alert-form-grid">
+<div>
+<label class="mini-label" for="alert-name">Rule name</label>
+<input type="text" id="alert-name" class="mono-input" name="name" required maxlength="64" placeholder="prod_new_errors">
+</div>
+<div>
+<label class="mini-label" for="alert-kind">Rule kind</label>
+<select id="alert-kind" name="kind">
+<option value="error_new">error_new (new error issue)</option>
+<option value="error_regression">error_regression (resolved &rarr; open)</option>
+<option value="saved_view_threshold">saved_view_threshold (count &ge; N)</option>
+<option value="saved_view_absence">saved_view_absence (0 matches)</option>
+</select>
+</div>
+<div>
+<label class="mini-label" for="alert-source">Source (error rules)</label>
+<select id="alert-source" name="source_id">
+<option value="">All sources</option>
+{{range .Sources}}
+<option value="{{.ID}}">{{.Service}} ({{.Environment}})</option>
+{{end}}
+</select>
+</div>
+<div>
+<label class="mini-label" for="alert-severity">Min severity (error rules)</label>
+<select id="alert-severity" name="min_severity">
+<option value="1">TRACE (1)</option>
+<option value="5">DEBUG (5)</option>
+<option value="9">INFO (9)</option>
+<option value="13">WARN (13)</option>
+<option value="17" selected>ERROR (17)</option>
+<option value="21">FATAL (21)</option>
+</select>
+</div>
+<div>
+<label class="mini-label" for="alert-view">Saved view name (view rules)</label>
+<input type="text" id="alert-view" class="mono-input" name="view_name" list="alert-saved-views" maxlength="64" placeholder="recent_errors">
+{{if .SavedViews}}
+<datalist id="alert-saved-views">
+{{range .SavedViews}}<option value="{{.Name}}">{{end}}
+</datalist>
+{{end}}
+</div>
+<div>
+<label class="mini-label" for="alert-threshold">Threshold (1..200)</label>
+<input type="text" id="alert-threshold" class="mono-input" name="threshold" value="1" maxlength="4">
+</div>
+<div>
+<label class="mini-label" for="alert-window">Window minutes (1..60)</label>
+<input type="text" id="alert-window" class="mono-input" name="window_minutes" value="5" maxlength="2">
+</div>
+<div>
+<label class="mini-label" for="alert-cooldown">Cooldown seconds (60..86400)</label>
+<input type="text" id="alert-cooldown" class="mono-input" name="cooldown_seconds" value="300" maxlength="5">
+</div>
+<div>
+<label class="mini-label" for="alert-format">Payload format</label>
+<select id="alert-format" name="webhook_format">
+<option value="json">json (structured)</option>
+<option value="slack">slack (incoming webhook)</option>
+<option value="discord">discord (webhook embed)</option>
+</select>
+</div>
+<div class="alert-span-2">
+<label class="mini-label" for="alert-url">Webhook URL</label>
+<input type="text" id="alert-url" class="mono-input" name="webhook_url" required maxlength="2048" placeholder="https://hooks.example.com/ledge">
+</div>
+<div>
+<label class="mini-label" for="alert-secret">Signing secret (write-only, optional)</label>
+<input type="password" id="alert-secret" class="mono-input" name="signing_secret" maxlength="256" autocomplete="new-password" placeholder="optional HMAC-SHA256 secret">
+</div>
+</div>
+<div class="alert-form-footer">
+<button type="submit" id="btn-alert-create" class="btn-primary">Create alert rule</button>
+<span class="meta-muted">Signing secrets are write-only and never displayed again.</span>
+</div>
+</form>
+</section>
+{{end}}
+</div>
+
+<section class="card alerts-deliveries-card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Recent Deliveries</h3>
+<span class="badge b-info">{{len .Deliveries}} shown</span>
+</div>
+<span class="meta-muted">Bounded to 500 rows / 7-day retention</span>
+</div>
+{{if .Deliveries}}
+<div class="table-wrap">
+<table class="data-table">
+<thead>
+<tr>
+<th>Time (UTC)</th>
+<th>Rule</th>
+<th>Event</th>
+<th>Status</th>
+<th>HTTP</th>
+<th>Summary / Error</th>
+</tr>
+</thead>
+<tbody>
+{{range .Deliveries}}
+<tr>
+<td class="mono-nowrap">{{formatUTC .CreatedAt "2006-01-02 15:04:05"}}</td>
+<td><code>{{.RuleID}}</code></td>
+<td><span class="badge b-purple">{{.EventKind}}</span></td>
+<td>
+{{if eq .Status "sent"}}<span class="badge b-ok">sent</span>{{else if eq .Status "skipped_cooldown"}}<span class="badge b-warn">skipped_cooldown</span>{{else}}<span class="badge b-danger">failed</span>{{end}}
+</td>
+<td class="mono-nowrap">{{if gt .HTTPStatus 0}}{{.HTTPStatus}}{{else}}&mdash;{{end}}</td>
+<td>
+{{if .PayloadSummary}}<div>{{.PayloadSummary}}</div>{{end}}
+{{if .ErrorSummary}}<div class="cell-sub alert-err-text">{{.ErrorSummary}}</div>{{end}}
+</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<div class="empty-state">
+<p class="no-results">No webhook deliveries recorded yet.</p>
+</div>
+{{end}}
+</section>
+</div>
+{{end}}

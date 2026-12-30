@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/scott/ledge/internal/alerts"
 	"github.com/scott/ledge/internal/cli"
 	"github.com/scott/ledge/internal/server"
 	"github.com/scott/ledge/internal/ship"
@@ -494,7 +495,8 @@ func runServe(args []string) {
 		}
 	}
 
-	if isLoopback && !useTLS && !cfg.trustTLSProxy && !cfg.ownerAuth && srvCfg.OIDC == nil {
+	allowLoopbackWebhooks := isLoopback && !useTLS && !cfg.trustTLSProxy && !cfg.ownerAuth && srvCfg.OIDC == nil
+	if allowLoopbackWebhooks {
 		readTok, err := loadOrCreateToken(filepath.Join(abs, "read.token"))
 		if err != nil {
 			fatal("read token")
@@ -506,6 +508,12 @@ func runServe(args []string) {
 		srvCfg.ReadToken = readTok
 		srvCfg.WriteToken = writeTok
 	}
+
+	alertEngine := alerts.NewEngine(store, alerts.Config{
+		AllowLoopbackHTTP: allowLoopbackWebhooks,
+	})
+	defer alertEngine.Close()
+	srvCfg.Alerts = alertEngine
 
 	srv, err := server.NewWithConfig(store, srvCfg)
 	if err != nil {
@@ -549,6 +557,7 @@ func runServe(args []string) {
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		fatal("shutdown")
 	}
+	alertEngine.Close()
 }
 
 func readSecretFile(path string) (string, error) {

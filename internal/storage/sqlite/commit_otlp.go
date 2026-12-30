@@ -26,36 +26,38 @@ func (s *Store) CommitOTLP(ctx context.Context, scope model.Scope, tokenHash str
 		return 0, err
 	}
 	var accepted int
+	var transitions []ErrorTransition
 	err := s.submit(ctx, scope.WorkspaceID+"/"+scope.SourceID, payloadBytes, classIngest, func(ctx context.Context) error {
 		var err error
-		accepted, err = s.commitOTLPRetry(ctx, scope, tokenHash, events)
+		accepted, transitions, err = s.commitOTLPRetry(ctx, scope, tokenHash, events)
 		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 	s.noteWriteCommit()
+	s.emitErrorTransitions(transitions)
 	return accepted, nil
 }
 
-func (s *Store) commitOTLPRetry(ctx context.Context, scope model.Scope, tokenHash string, events []model.Event) (int, error) {
+func (s *Store) commitOTLPRetry(ctx context.Context, scope model.Scope, tokenHash string, events []model.Event) (int, []ErrorTransition, error) {
 	var last error
 	for attempt := 0; attempt < 8; attempt++ {
 		if err := ctx.Err(); err != nil {
 			if last != nil {
-				return 0, ErrBusy
+				return 0, nil, ErrBusy
 			}
-			return 0, err
+			return 0, nil, err
 		}
-		n, err := s.commitOTLPOnce(ctx, scope, tokenHash, events)
+		n, transitions, err := s.commitOTLPOnce(ctx, scope, tokenHash, events)
 		if err == nil {
-			return n, nil
+			return n, transitions, nil
 		}
 		if errors.Is(err, errKilled) || errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrDiskGuard) || errors.Is(err, ErrStoragePressure) || errors.Is(err, model.ErrValidation) {
-			return 0, err
+			return 0, nil, err
 		}
 		if !isBusy(err) {
-			return 0, ErrStorage
+			return 0, nil, ErrStorage
 		}
 		last = err
 		timer := time.NewTimer(time.Duration(5+mrand.IntN(20)) * time.Millisecond)
@@ -63,29 +65,29 @@ func (s *Store) commitOTLPRetry(ctx context.Context, scope model.Scope, tokenHas
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return 0, ErrBusy
+			return 0, nil, ErrBusy
 		}
 	}
-	return 0, ErrBusy
+	return 0, nil, ErrBusy
 }
 
-func (s *Store) commitOTLPOnce(ctx context.Context, scope model.Scope, tokenHash string, events []model.Event) (int, error) {
+func (s *Store) commitOTLPOnce(ctx context.Context, scope model.Scope, tokenHash string, events []model.Event) (int, []ErrorTransition, error) {
 	wall := s.now().UTC().Truncate(time.Microsecond)
 	for i := range events {
 		if err := model.AdmitEventTime(events[i].EventTimeMicros, wall); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 	}
 
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer tx.Rollback()
 
 	now, err := monotonicReceipt(ctx, tx, wall)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 
 	var sources int
@@ -93,13 +95,13 @@ func (s *Store) commitOTLPOnce(ctx context.Context, scope model.Scope, tokenHash
 		`SELECT COUNT(*) FROM sources WHERE workspace_id=? AND source_id=? AND revoked_at IS NULL`,
 		scope.WorkspaceID, scope.SourceID,
 	).Scan(&sources); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if sources != 1 {
 		if tokenHash != "" {
-			return 0, ErrUnauthorized
+			return 0, nil, ErrUnauthorized
 		}
-		return 0, ErrStorage
+		return 0, nil, ErrStorage
 	}
 	if tokenHash != "" {
 		authNow := s.authNow().UTC().UnixMicro()
@@ -111,16 +113,17 @@ func (s *Store) commitOTLPOnce(ctx context.Context, scope model.Scope, tokenHash
 			   AND (expires_at IS NULL OR expires_at > ?)`,
 			scope.WorkspaceID, scope.SourceID, tokenHash, authNow,
 		).Scan(&tokCount); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		if tokCount != 1 {
-			return 0, ErrUnauthorized
+			return 0, nil, ErrUnauthorized
 		}
 	}
 
 	batchID := otlpBatchTag()
 	received := now.UnixMicro()
 	var last int64
+	var transitions []ErrorTransition
 	for i := range events {
 		e := &events[i]
 		res, err := tx.ExecContext(ctx,
@@ -131,24 +134,28 @@ func (s *Store) commitOTLPOnce(ctx context.Context, scope model.Scope, tokenHash
 			nilIfEmpty(e.TraceID), nilIfEmpty(e.SpanID),
 		)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		id, err := res.LastInsertId()
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
-		if err := maybeTrackEventErrorTx(ctx, tx, scope, id, received, e); err != nil {
-			return 0, err
+		tr, err := maybeTrackEventErrorTx(ctx, tx, scope, id, received, e)
+		if err != nil {
+			return 0, nil, err
+		}
+		if tr != nil {
+			transitions = append(transitions, *tr)
 		}
 		last = id
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE metadata SET value=? WHERE key='watermark'`, fmt.Sprintf("%d", last)); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return len(events), nil
+	return len(events), transitions, nil
 }
 
 func otlpBatchTag() string {

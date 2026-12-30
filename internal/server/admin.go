@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scott/ledge/internal/alerts"
 	"github.com/scott/ledge/internal/model"
 	"github.com/scott/ledge/internal/storage/sqlite"
 )
@@ -231,6 +232,10 @@ func (s *Server) writeAdminStoreErr(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) requireOperatorPostForm(w http.ResponseWriter, r *http.Request) (sqlite.Session, bool) {
+	return s.requireOperatorPostFormLimit(w, r, 4096)
+}
+
+func (s *Server) requireOperatorPostFormLimit(w http.ResponseWriter, r *http.Request, maxBytes int64) (sqlite.Session, bool) {
 	sess, ok := s.requireOperator(w, r)
 	if !ok {
 		return sqlite.Session{}, false
@@ -244,7 +249,7 @@ func (s *Server) requireOperatorPostForm(w http.ResponseWriter, r *http.Request)
 		safeError(w, http.StatusUnsupportedMediaType, "unsupported_media", "Unsupported media type", false)
 		return sqlite.Session{}, false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	if err := r.ParseForm(); err != nil {
 		safeError(w, http.StatusBadRequest, "invalid_query", "Invalid form", false)
 		return sqlite.Session{}, false
@@ -456,6 +461,10 @@ func (s *Server) diagnosticsPayload(ctx context.Context, workspaceID string) (ma
 		return nil, err
 	}
 	wd := s.wsDiag(workspaceID)
+	var alertStats alerts.Counters
+	if s.alerts != nil {
+		alertStats = s.alerts.WorkspaceStats(workspaceID)
+	}
 	return map[string]any{
 		"workspace_id":              workspaceID,
 		"ingest_accepted":           wd.ingestAccepted.Load(),
@@ -464,6 +473,9 @@ func (s *Server) diagnosticsPayload(ctx context.Context, workspaceID string) (ma
 		"ingest_rate_limited":       wd.ingestRateLimited.Load(),
 		"storage_pressure_rejected": wd.storagePressureRejected.Load(),
 		"auth_denied":               s.diag.authDenied.Load(),
+		"alerts_sent":               alertStats.AlertsSent,
+		"alerts_failed":             alertStats.AlertsFailed,
+		"alerts_dropped":            alertStats.AlertsDropped,
 		"store":                     sd,
 	}, nil
 }

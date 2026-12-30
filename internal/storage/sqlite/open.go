@@ -34,6 +34,8 @@ type Store struct {
 	ckpt      *checkpointState
 	backup    *backupState
 	progress  *progressTracker
+	errHookMu sync.RWMutex
+	errHook   func([]ErrorTransition)
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -81,6 +83,10 @@ func Open(path string) (*Store, error) {
 		return nil, ErrOpen
 	}
 	if err := s.ensureAuthSchema(context.Background()); err != nil {
+		s.Close()
+		return nil, ErrOpen
+	}
+	if err := s.ensureAlertsSchema(context.Background()); err != nil {
 		s.Close()
 		return nil, ErrOpen
 	}

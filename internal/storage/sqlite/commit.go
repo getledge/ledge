@@ -43,26 +43,28 @@ func (s *Store) CommitWithToken(ctx context.Context, scope model.Scope, tokenHas
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	var transitions []ErrorTransition
 	err := s.submit(ctx, scope.WorkspaceID+"/"+scope.SourceID, payloadBytes, classIngest, func(ctx context.Context) error {
 		var err error
-		receipt, err = s.commitSkeleton(ctx, scope, tokenHash, b)
+		receipt, transitions, err = s.commitSkeleton(ctx, scope, tokenHash, b)
 		return err
 	})
 	if err != nil {
 		return model.Receipt{}, err
 	}
 	s.noteWriteCommit()
+	s.emitErrorTransitions(transitions)
 	return receipt, nil
 }
 
-func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, tokenHash string, b model.Batch) (model.Receipt, error) {
+func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, tokenHash string, b model.Batch) (model.Receipt, []ErrorTransition, error) {
 	var receipt model.Receipt
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		if isBusy(err) {
-			return receipt, ErrBusy
+			return receipt, nil, ErrBusy
 		}
-		return receipt, ErrStorage
+		return receipt, nil, ErrStorage
 	}
 	defer tx.Rollback()
 
@@ -71,13 +73,13 @@ func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, tokenHash
 		`SELECT COUNT(*) FROM sources WHERE workspace_id=? AND source_id=? AND revoked_at IS NULL`,
 		scope.WorkspaceID, scope.SourceID,
 	).Scan(&sources); err != nil {
-		return receipt, ErrStorage
+		return receipt, nil, ErrStorage
 	}
 	if sources != 1 {
 		if tokenHash != "" {
-			return receipt, ErrUnauthorized
+			return receipt, nil, ErrUnauthorized
 		}
-		return receipt, ErrStorage
+		return receipt, nil, ErrStorage
 	}
 	if tokenHash != "" {
 		authNow := s.authNow().UTC().UnixMicro()
@@ -89,10 +91,10 @@ func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, tokenHash
 			   AND (expires_at IS NULL OR expires_at > ?)`,
 			scope.WorkspaceID, scope.SourceID, tokenHash, authNow,
 		).Scan(&tokCount); err != nil {
-			return receipt, ErrStorage
+			return receipt, nil, ErrStorage
 		}
 		if tokCount != 1 {
-			return receipt, ErrUnauthorized
+			return receipt, nil, ErrUnauthorized
 		}
 	}
 
@@ -103,15 +105,15 @@ func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, tokenHash
 		scope.WorkspaceID, scope.SourceID, b.BatchID,
 	).Scan(&exists)
 	if err != nil {
-		return receipt, ErrStorage
+		return receipt, nil, ErrStorage
 	}
 	if exists > 0 {
-		return receipt, ErrReplayUnsupported
+		return receipt, nil, ErrReplayUnsupported
 	}
 
 	receiptAt, err := monotonicReceipt(ctx, tx, s.now())
 	if err != nil {
-		return receipt, ErrStorage
+		return receipt, nil, ErrStorage
 	}
 	now := receiptAt.UnixMicro()
 	res, err := tx.ExecContext(ctx,
@@ -122,23 +124,28 @@ func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, tokenHash
 		nilIfEmpty(e.TraceID), nilIfEmpty(e.SpanID),
 	)
 	if err != nil {
-		return receipt, ErrStorage
+		return receipt, nil, ErrStorage
 	}
 	ingestID, err := res.LastInsertId()
 	if err != nil {
-		return receipt, ErrStorage
+		return receipt, nil, ErrStorage
 	}
-	if err := maybeTrackEventErrorTx(ctx, tx, scope, ingestID, now, &e); err != nil {
-		return receipt, ErrStorage
+	tr, err := maybeTrackEventErrorTx(ctx, tx, scope, ingestID, now, &e)
+	if err != nil {
+		return receipt, nil, ErrStorage
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE metadata SET value=? WHERE key='watermark'`, fmt.Sprintf("%d", ingestID)); err != nil {
-		return receipt, ErrStorage
+		return receipt, nil, ErrStorage
 	}
 	if err = tx.Commit(); err != nil {
 		if isBusy(err) {
-			return receipt, ErrBusy
+			return receipt, nil, ErrBusy
 		}
-		return receipt, ErrStorage
+		return receipt, nil, ErrStorage
+	}
+	var transitions []ErrorTransition
+	if tr != nil {
+		transitions = []ErrorTransition{*tr}
 	}
 	receipt = model.Receipt{
 		Version:       model.SkeletonVersion,
@@ -149,7 +156,7 @@ func (s *Store) commitSkeleton(ctx context.Context, scope model.Scope, tokenHash
 		LastIngestID:  fmt.Sprintf("%d", ingestID),
 		ReceivedAt:    time.UnixMicro(now).UTC().Format(time.RFC3339Nano),
 	}
-	return receipt, nil
+	return receipt, transitions, nil
 }
 
 func nilIfEmpty(s *string) any {

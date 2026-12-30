@@ -228,6 +228,10 @@ func (s *Server) assets(w http.ResponseWriter, r *http.Request) {
 		mime = "application/javascript"
 	case "style.css":
 		mime = "text/css"
+	case "favicon.svg":
+		mime = "image/svg+xml"
+	case "favicon.ico":
+		mime = "image/x-icon"
 	case "HTMX-LICENSE.txt":
 		mime = "text/plain"
 	default:
@@ -235,7 +239,11 @@ func (s *Server) assets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := embedFS.ReadFile("web/" + path)
+	s.serveWebAsset(w, r, path, mime)
+}
+
+func (s *Server) serveWebAsset(w http.ResponseWriter, r *http.Request, name, mime string) {
+	data, err := embedFS.ReadFile("web/" + name)
 	if err != nil {
 		http.NotFound(w, r)
 		return

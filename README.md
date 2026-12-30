@@ -6,6 +6,8 @@ It is built for small-to-medium single-node deployments that want fast full-text
 
 **Core stack:** Go, bundled SQLite `3.54.1` (`WAL`, `synchronous=FULL`, FTS5, JSON1), server-rendered `html/template`, and self-hosted htmx 2.x. Logs and error tracking only — no metrics platform, billing, or public signup.
 
+![Ledge Investigation UI showing the severity volume histogram, structured log table with trace correlation, FTS5 and attribute filters, and saved views](docs/assets/ledge-ui.png)
+
 ---
 
 ## Product Highlights

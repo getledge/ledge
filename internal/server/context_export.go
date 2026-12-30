@@ -42,6 +42,8 @@ type histogramBucketView struct {
 	Label    string
 	Total    int64
 	Title    string
+	HitX     int
+	HitWidth int
 	Segments []histogramSegment
 }
 
@@ -470,16 +472,19 @@ func buildHistogramView(res sqlite.HistogramResult) *histogramView {
 
 	hv.Buckets = make([]histogramBucketView, 0, n)
 	for i, b := range res.Buckets {
-		x := plotLeft + i*slotW + gap/2
+		slotX := plotLeft + i*slotW
+		x := slotX + gap/2
 		label := formatBucketLabel(b.Start, showSeconds)
 		title := formatBucketTitle(b)
 		bv := histogramBucketView{
-			Index: i,
-			Start: b.Start,
-			End:   b.End,
-			Label: label,
-			Total: b.Total,
-			Title: title,
+			Index:    i,
+			Start:    b.Start,
+			End:      b.End,
+			Label:    label,
+			Total:    b.Total,
+			Title:    title,
+			HitX:     slotX,
+			HitWidth: slotW,
 		}
 		if b.Total > 0 && maxTotal > 0 {
 			levels := []struct {

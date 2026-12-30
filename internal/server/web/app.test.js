@@ -1050,3 +1050,258 @@ test('surrounding swap keeps detail open, copy CLI uses clipboard, and export fo
   for (const cb of docListeners.submit || []) cb({ target: exportForm, submitter: exportBtn });
   assert.strictEqual(exportBtn.disabled, false);
 });
+
+test('histogram SVG bar click and keyboard activation trigger bucket zoom form', () => {
+  const env = makeEnv();
+  const docListeners = {};
+  const doc = env.sandbox.document;
+  doc.addEventListener = (type, cb) => {
+    (docListeners[type] = docListeners[type] || []).push(cb);
+  };
+  let bucketClicks = 0;
+  env.elements['hist-bucket-18'] = {
+    id: 'hist-bucket-18',
+    click() { bucketClicks++; }
+  };
+  vm.runInNewContext(fs.readFileSync(APP_PATH, 'utf8'), env.sandbox);
+
+  const barGroup = {
+    tagName: 'g',
+    parentNode: doc,
+    getAttribute: (k) => (k === 'data-bucket-index' ? '18' : null)
+  };
+  const barRect = {
+    tagName: 'rect',
+    parentNode: barGroup,
+    getAttribute: () => null
+  };
+
+  // Clicking a colored <rect> inside <g class="hist-bar"> triggers #hist-bucket-18.click().
+  let clickPrevented = false;
+  for (const cb of docListeners.click || []) {
+    cb({ target: barRect, preventDefault() { clickPrevented = true; } });
+  }
+  assert.strictEqual(bucketClicks, 1);
+  assert.strictEqual(clickPrevented, true);
+
+  // Pressing Enter and Space on focused <g class="hist-bar"> also triggers #hist-bucket-18.click().
+  for (const key of ['Enter', ' ']) {
+    let keyPrevented = false;
+    for (const cb of docListeners.keydown || []) {
+      cb({
+        key,
+        target: barGroup,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        preventDefault() { keyPrevented = true; }
+      });
+    }
+    assert.strictEqual(keyPrevented, true);
+  }
+  assert.strictEqual(bucketClicks, 3);
+});
+
+test('left sidebar filter changes auto-search, preserve focus, validate partial inputs, and ignore view-name', () => {
+  const env = makeEnv();
+  const docListeners = {};
+  const doc = env.sandbox.document;
+  doc.activeElement = null;
+  doc.addEventListener = (type, cb) => {
+    (docListeners[type] = docListeners[type] || []).push(cb);
+  };
+
+  let nextTimerId = 1;
+  const timers = new Map();
+  env.sandbox.setTimeout = (fn, ms) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, ms });
+    return id;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    timers.delete(id);
+  };
+
+  const filters = {
+    id: 'filters',
+    tagName: 'FORM',
+    parentNode: doc
+  };
+  const timeSelect = { id: 'time-select', tagName: 'SELECT', name: 'preset', value: '15m', parentNode: filters };
+  const fromInput = { id: 'f-from', tagName: 'INPUT', name: 'from', value: '2026-06-15T11:45:00Z', parentNode: filters };
+  const toInput = { id: 'f-to', tagName: 'INPUT', name: 'to', value: '2026-06-15T12:00:00Z', parentNode: filters };
+  const sevSelect = { id: 'severity-select', tagName: 'SELECT', name: 'severity', value: '1', parentNode: filters };
+  const traceInput = { id: 'f-trace-id', tagName: 'INPUT', name: 'trace_id', value: '', parentNode: filters };
+  const term1 = { id: 'msg-term-1', tagName: 'INPUT', name: 'term', value: '', parentNode: filters };
+  const viewName = { id: 'view-name', tagName: 'INPUT', name: 'view', value: '', parentNode: filters };
+  const predCard = {
+    tagName: 'DIV',
+    className: 'pair pred-card',
+    parentNode: filters,
+    querySelector: (sel) => (sel === 'input[name="path"]' ? predPath : null)
+  };
+  const predPath = { id: 'pred-1', tagName: 'INPUT', name: 'path', value: '', parentNode: predCard };
+  const predOp = { tagName: 'SELECT', name: 'op', value: 'eq', parentNode: predCard };
+  const predType = { tagName: 'SELECT', name: 'ptype', value: 'string', parentNode: predCard };
+  const predVal = { tagName: 'INPUT', name: 'pval', value: '', parentNode: predCard };
+
+  filters.querySelectorAll = (sel) => {
+    if (sel === 'input[name="term"]') return [term1];
+    if (sel === 'input[name="path"]') return [predPath];
+    if (sel === 'select[name="op"]') return [predOp];
+    if (sel === 'select[name="ptype"]') return [predType];
+    if (sel === 'input[name="pval"]') return [predVal];
+    return [];
+  };
+
+  let resultsHeadingFocuses = 0;
+  env.elements['results-heading'].focus = () => { resultsHeadingFocuses++; };
+  env.elements['filters'] = filters;
+  env.elements['time-select'] = timeSelect;
+  env.elements['f-from'] = fromInput;
+  env.elements['f-to'] = toInput;
+  env.elements['severity-select'] = sevSelect;
+  env.elements['f-trace-id'] = traceInput;
+  env.elements['msg-term-1'] = term1;
+  env.elements['pred-1'] = predPath;
+  env.elements['view-name'] = viewName;
+
+  const submittedIntents = [];
+  env.elements['btn-search-implicit'] = {
+    id: 'btn-search-implicit',
+    tagName: 'BUTTON',
+    disabled: false,
+    click() {
+      const params = { intent: 'search' };
+      env.listeners['htmx:configRequest']({ detail: { path: '/investigate/search', parameters: params }, preventDefault() {} });
+      submittedIntents.push(params.intent);
+      const xhr = {
+        status: 200,
+        responseURL: 'http://localhost:8080/investigate/search',
+        getResponseHeader(h) {
+          if (h === 'Content-Type') return 'text/html';
+          if (h === 'X-Fragment-Kind') return 'results';
+          if (h === 'X-Generation') return params.generation;
+          if (h === 'X-Sequence') return params.sequence;
+          return '';
+        }
+      };
+      env.listeners['htmx:beforeRequest']({ detail: { xhr, requestConfig: { path: '/investigate/search', parameters: params } } });
+      env.listeners['htmx:afterSwap']({ detail: { xhr } });
+    }
+  };
+
+  vm.runInNewContext(fs.readFileSync(APP_PATH, 'utf8'), env.sandbox);
+
+  function dispatch(type, target) {
+    for (const cb of docListeners[type] || []) cb({ target });
+  }
+  function flushTimers() {
+    for (const [id, item] of [...timers.entries()]) {
+      timers.delete(id);
+      item.fn();
+    }
+  }
+
+  // 1. Changing severity <select> immediately triggers auto_search and preserves focus.
+  doc.activeElement = sevSelect;
+  sevSelect.value = '17';
+  dispatch('change', sevSelect);
+  assert.deepStrictEqual(submittedIntents, ['auto_search']);
+  assert.strictEqual(resultsHeadingFocuses, 0);
+
+  // 2. Typing in #msg-term-1 debounces, then triggers auto_search without stealing focus.
+  doc.activeElement = term1;
+  term1.value = 'check';
+  dispatch('input', term1);
+  assert.strictEqual(submittedIntents.length, 1);
+  assert.strictEqual(timers.size, 1);
+  term1.value = 'checkout';
+  dispatch('input', term1);
+  assert.strictEqual(timers.size, 1);
+  flushTimers();
+  assert.strictEqual(submittedIntents.length, 2);
+  assert.strictEqual(submittedIntents[1], 'auto_search');
+  assert.strictEqual(resultsHeadingFocuses, 0);
+
+  // Blur (change) after search already ran for the same filter snapshot does NOT duplicate search.
+  dispatch('change', term1);
+  assert.strictEqual(submittedIntents.length, 2);
+
+  // 3. Typing in #view-name never triggers auto_search.
+  viewName.value = 'saved_ops';
+  dispatch('input', viewName);
+  dispatch('change', viewName);
+  flushTimers();
+  assert.strictEqual(submittedIntents.length, 2);
+
+  // 4. Partial trace_id is skipped; valid 32-hex trace_id triggers auto_search.
+  doc.activeElement = traceInput;
+  traceInput.value = '4bf92f35';
+  dispatch('input', traceInput);
+  flushTimers();
+  assert.strictEqual(submittedIntents.length, 2);
+  traceInput.value = '4bf92f3577b34da6a3ce929d0e0e4736';
+  dispatch('input', traceInput);
+  flushTimers();
+  assert.strictEqual(submittedIntents.length, 3);
+
+  // OOB swap of focused #f-trace-id is suppressed so typing isn't interrupted; unfocused swaps normally.
+  const oobFocused = { detail: { target: traceInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobFocused);
+  assert.strictEqual(oobFocused.detail.shouldSwap, false);
+  const oobUnfocused = { detail: { target: fromInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobUnfocused);
+  assert.strictEqual(oobUnfocused.detail.shouldSwap, true);
+
+  // 5. Editing #f-from switches #time-select to custom and validates RFC3339 timestamps.
+  fromInput.value = 'not-a-time';
+  dispatch('input', fromInput);
+  assert.strictEqual(timeSelect.value, 'custom');
+  flushTimers();
+  assert.strictEqual(submittedIntents.length, 3);
+  fromInput.value = '2026-06-15T11:50:00Z';
+  dispatch('input', fromInput);
+  flushTimers();
+  assert.strictEqual(submittedIntents.length, 4);
+
+  // 6. Predicate op/ptype/pval changes on an empty path do not trigger search; complete predicates do.
+  predOp.value = 'exists';
+  dispatch('change', predOp);
+  assert.strictEqual(submittedIntents.length, 4);
+  predPath.value = 'task.';
+  dispatch('input', predPath);
+  flushTimers();
+  assert.strictEqual(submittedIntents.length, 4);
+  predPath.value = 'task.attempt';
+  dispatch('input', predPath);
+  flushTimers();
+  assert.strictEqual(submittedIntents.length, 5);
+  predOp.value = 'eq';
+  predType.value = 'integer';
+  predVal.value = '';
+  dispatch('change', predType);
+  assert.strictEqual(submittedIntents.length, 5);
+  predVal.value = '1';
+  dispatch('input', predVal);
+  flushTimers();
+  assert.strictEqual(submittedIntents.length, 6);
+
+  // 7. Removing a non-empty term schedules auto_search after settle.
+  const rmXhr = {
+    status: 200,
+    responseURL: 'http://localhost:8080/investigate/search',
+    getResponseHeader(h) {
+      if (h === 'Content-Type') return 'text/html';
+      if (h === 'X-Fragment-Kind') return 'filters-form';
+      return '';
+    }
+  };
+  env.listeners['htmx:configRequest']({ detail: { path: '/investigate/search', parameters: { intent: 'remove_term:0' } }, preventDefault() {} });
+  env.listeners['htmx:beforeRequest']({ detail: { xhr: rmXhr, requestConfig: { path: '/investigate/search', parameters: { intent: 'remove_term:0' } } } });
+  term1.value = '';
+  env.listeners['htmx:afterSwap']({ detail: { xhr: rmXhr } });
+  assert.strictEqual(submittedIntents.length, 6);
+  env.listeners['htmx:afterSettle']({});
+  assert.strictEqual(submittedIntents.length, 7);
+});

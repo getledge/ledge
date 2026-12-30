@@ -600,6 +600,74 @@ async function main() {
       return region.textContent.includes('synthetic checkout accepted') ? 'yes' : '';
     })()`);
 
+    say('STEP auto-search-and-hist-bar-click');
+    await waitIdle(send, session);
+    // Clear term via real input event (no Search button click) and switch severity to ERROR via change event.
+    await ev(send, session, `(() => {
+      const term = document.getElementById('msg-term-1');
+      term.value = '';
+      const sev = document.getElementById('severity-select');
+      sev.focus();
+      sev.value = '17';
+      sev.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitFn(send, session, `(() => {
+      const region = document.getElementById('results-region');
+      if (!region) return '';
+      if (document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')) return '';
+      const txt = region.textContent || '';
+      const bars = document.querySelectorAll('#histogram-region g.hist-bar');
+      return txt.includes('synthetic hist-early') && txt.includes('synthetic hist-late') && !txt.includes('synthetic checkout accepted') && bars.length >= 2 ? 'yes' : '';
+    })()`);
+    const sevFocus = await ev(send, session, `document.activeElement && document.activeElement.id`);
+    if (sevFocus !== 'severity-select') throw new Error('auto-search stole focus from severity-select: ' + sevFocus);
+
+    // Click the first bar directly in the SVG graph (while <details class="hist-zoom-details"> stays closed).
+    const zoomClosed = await ev(send, session, `(() => { const d = document.querySelector('.hist-zoom-details'); return d && !d.open ? 'closed' : 'open'; })()`);
+    if (zoomClosed !== 'closed') throw new Error('expected hist-zoom-details closed before SVG click');
+    await domClick(send, session, '#histogram-region g.hist-bar rect.hist-error');
+    await waitFn(send, session, `(() => {
+      const region = document.getElementById('results-region');
+      const preset = document.getElementById('time-select');
+      if (!region || !preset) return '';
+      if (document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')) return '';
+      const txt = region.textContent || '';
+      return preset.value === 'custom' && txt.includes('synthetic hist-early') && !txt.includes('synthetic hist-late') ? 'yes' : '';
+    })()`);
+
+    // Change Time range preset back to 15m via change event (no Search button click) to zoom back out automatically.
+    await ev(send, session, `(() => {
+      const preset = document.getElementById('time-select');
+      preset.focus();
+      preset.value = '15m';
+      preset.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitFn(send, session, `(() => {
+      const region = document.getElementById('results-region');
+      if (!region) return '';
+      if (document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')) return '';
+      const txt = region.textContent || '';
+      return txt.includes('synthetic hist-early') && txt.includes('synthetic hist-late') ? 'yes' : '';
+    })()`);
+
+    // Debounced input auto-search on #msg-term-1 restores checkout state without clicking Search and keeps focus on #msg-term-1.
+    await ev(send, session, `(() => {
+      const sev = document.getElementById('severity-select');
+      sev.value = '1';
+      const term = document.getElementById('msg-term-1');
+      term.focus();
+      term.value = 'checkout';
+      term.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitFn(send, session, `(() => {
+      const region = document.getElementById('results-region');
+      if (!region) return '';
+      if (document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')) return '';
+      return (region.textContent || '').includes('synthetic checkout accepted') ? 'yes' : '';
+    })()`);
+    const termFocus = await ev(send, session, `document.activeElement && document.activeElement.id`);
+    if (termFocus !== 'msg-term-1') throw new Error('auto-search stole focus from msg-term-1: ' + termFocus);
+
     say('STEP save-open');
     await waitIdle(send, session);
     await ev(send, session, `document.getElementById('view-name').value = 'morning'`);

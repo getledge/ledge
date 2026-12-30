@@ -368,8 +368,11 @@ func (s *Shipper) StreamJournald(ctx context.Context, journalctlBin, unit, since
 	}()
 
 	readErr := s.StreamJournaldReader(cmdCtx, stdout)
-	cancelCmd()
+	if readErr != nil {
+		cancelCmd()
+	}
 	waitErr := cmd.Wait()
+	cancelCmd()
 	<-watchDone
 
 	if s.Unauthorized() || ctx.Err() != nil {

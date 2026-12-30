@@ -98,9 +98,13 @@ func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err err
 	return isLoopback, useTLS, nil
 }
 
+func init() {
+	cli.Version = Version
+}
+
 func isHeadlessCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "query", "tail", "detail", "context", "sources", "views", "diagnostics", "errors":
+	case "query", "tail", "detail", "context", "sources", "views", "diagnostics", "errors", "mcp":
 		return true
 	default:
 		return false
@@ -146,7 +150,7 @@ func dispatchSubcommandWithStdin(ctx context.Context, args []string, stdin io.Re
 		return false, 0
 	default:
 		if isHeadlessCLISubcommand(args[0]) {
-			return true, cli.Run(ctx, args, stdout, stderr)
+			return true, cli.RunWithStdin(ctx, args, stdin, stdout, stderr)
 		}
 		return false, 0
 	}

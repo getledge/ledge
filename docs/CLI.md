@@ -9,8 +9,8 @@ The `ledge` binary runs the server (`ledge serve [flags]` or legacy bare
 flags like `ledge -state /var/lib/ledge`), the journald/stdin log shipper
 (`ledge ship`, see [docs/SHIPPER.md](SHIPPER.md)), and the headless CLI client
 (`query`, `tail`, `detail`, `context`, `sources`, `views`, `diagnostics`,
-`errors`) backed by the `/api/v1/*` JSON API documented in
-[docs/API.md](API.md) and [docs/ERRORS.md](ERRORS.md).
+`errors`, `mcp`) backed by the `/api/v1/*` JSON API documented in
+[docs/API.md](API.md), [docs/ERRORS.md](ERRORS.md), and [docs/MCP.md](MCP.md).
 
 For remote workstations, laptops, or CI runners (Linux and macOS, `amd64` and
 `arm64`), Ledge also provides a pure-Go CLI-only entrypoint (`./cmd/ledge-cli`,
@@ -264,6 +264,26 @@ ledge errors list --token-file /etc/ledge/read.token --status open --format tabl
 ledge errors show err_0123456789abcdef --token-file /etc/ledge/read.token
 ledge errors resolve err_0123456789abcdef --token-file /etc/ledge/operator-read.token
 ```
+
+### `ledge mcp`
+
+Runs the built-in zero-dependency MCP stdio server (`JSON-RPC 2.0` over
+`stdin`/`stdout`) exposing read-only log investigation and error-inspection
+tools to AI assistants (Claude Code, Cursor, and generic MCP hosts). Uses the
+same `--config`, `--url`, `--token-file`, `--ca-cert`, `--timeout`, and
+`LEDGE_*` configuration precedence as every other headless subcommand.
+
+Key flags:
+- `--allow-triage` (default `false`): opt-in to register `ledge_update_error_status` (requires an `operator_read`-scoped token).
+
+```bash
+ledge mcp \
+  --url "https://<PUBLIC_HOST>" \
+  --token-file /etc/ledge/read.token
+```
+
+See [docs/MCP.md](MCP.md) for the complete tool catalog and MCP host
+configuration snippets.
 
 ### `ledge ship`
 

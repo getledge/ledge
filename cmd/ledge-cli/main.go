@@ -33,13 +33,21 @@ type cliVersionInfo struct {
 	Mode       string `json:"mode"`
 }
 
+func init() {
+	cli.Version = Version
+}
+
 func printCLIUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: ledge <subcommand> [flags]")
-	fmt.Fprintln(w, "Headless subcommands: query, tail, detail, context, sources, views, diagnostics, errors")
+	fmt.Fprintln(w, "Headless subcommands: query, tail, detail, context, sources, views, diagnostics, errors, mcp")
 	fmt.Fprintln(w, "Utility subcommands:  version")
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runWithStdin(ctx, args, os.Stdin, stdout, stderr)
+}
+
+func runWithStdin(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printCLIUsage(stderr)
 		return cli.ExitUsage
@@ -67,7 +75,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return cli.ExitOK
 	}
-	return cli.Run(ctx, args, stdout, stderr)
+	return cli.RunWithStdin(ctx, args, stdin, stdout, stderr)
 }
 
 func main() {

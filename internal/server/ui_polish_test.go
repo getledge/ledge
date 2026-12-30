@@ -401,3 +401,70 @@ func TestSearchAndLiveNeqAndExistsPredicatesHTTP(t *testing.T) {
 		t.Fatalf("live exists: status=%d body=%s", code, lExBody)
 	}
 }
+
+func TestFaviconAssetsAndLinks(t *testing.T) {
+	_, ts, readTok, _, _ := newTestApp(t)
+	origin := "http://" + ts.Listener.Addr().String()
+
+	// Unauthenticated public asset checks.
+	for _, tc := range []struct {
+		path     string
+		wantMIME string
+		wantHas  string
+	}{
+		{"/assets/favicon.svg", "image/svg+xml", "<svg "},
+		{"/favicon.svg", "image/svg+xml", "<svg "},
+		{"/assets/favicon.ico", "image/x-icon", "\x00\x00\x01\x00"},
+		{"/favicon.ico", "image/x-icon", "\x00\x00\x01\x00"},
+	} {
+		resp, err := ts.Client().Get(origin + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status=%d want 200", tc.path, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != tc.wantMIME {
+			t.Fatalf("GET %s: Content-Type=%q want %q", tc.path, ct, tc.wantMIME)
+		}
+		if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "img-src 'self'") {
+			t.Fatalf("GET %s: missing strict CSP", tc.path)
+		}
+		if !strings.Contains(string(body), tc.wantHas) {
+			t.Fatalf("GET %s: unexpected body prefix %x", tc.path, body[:min(len(body), 16)])
+		}
+	}
+
+	// HTML pages include favicon links.
+	client, _ := login(t, ts, readTok)
+	for _, tc := range []struct {
+		c    *http.Client
+		path string
+	}{
+		{ts.Client(), "/login"},
+		{client, "/investigate"},
+		{client, "/errors"},
+		{client, "/admin/sources"},
+	} {
+		resp, err := tc.c.Get(origin + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status=%d want 200", tc.path, resp.StatusCode)
+		}
+		html := string(body)
+		for _, want := range []string{
+			`<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">`,
+			`<link rel="icon" href="/favicon.ico" sizes="32x32">`,
+		} {
+			if !strings.Contains(html, want) {
+				t.Fatalf("GET %s missing favicon link %q", tc.path, want)
+			}
+		}
+	}
+}

@@ -194,6 +194,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.apiErrorStatusPOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/logs":
 		s.otlpIngest(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/favicon.ico":
+		s.serveWebAsset(w, r, "favicon.ico", "image/x-icon")
+	case r.Method == http.MethodGet && r.URL.Path == "/favicon.svg":
+		s.serveWebAsset(w, r, "favicon.svg", "image/svg+xml")
 	case r.Method == http.MethodGet && len(r.URL.Path) > 8 && r.URL.Path[:8] == "/assets/":
 		s.assets(w, r)
 	default:

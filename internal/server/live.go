@@ -478,7 +478,7 @@ func (s *Server) liveFail(w http.ResponseWriter, r *http.Request, status int, st
 	if r != nil && r.Header.Get("HX-Request") != "true" && status == http.StatusBadRequest {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
-		w.Write([]byte(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Ledge</title></head><body><main id="investigation"><p id="live-status">` + msg + `</p><p>` + copyLiveNoJS + `</p></main></body></html>`))
+		w.Write([]byte(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Ledge</title><link rel="icon" type="image/svg+xml" href="/assets/favicon.svg"><link rel="icon" href="/favicon.ico" sizes="32x32"></head><body><main id="investigation"><p id="live-status">` + msg + `</p><p>` + copyLiveNoJS + `</p></main></body></html>`))
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -37,6 +37,8 @@ var passkeyStepTmpl = template.Must(template.New("passkey-step").Parse(`<!DOCTYP
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin">
 <title>{{.Title}} — Ledge</title>
+<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="stylesheet" href="/assets/style.css">
 <script src="/assets/passkey.js" defer></script>
 </head>
@@ -74,6 +76,8 @@ var setupPasswordTmpl = template.Must(template.New("setup-password").Parse(`<!DO
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin">
 <title>Set up Ledge</title>
+<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body class="login-body">

@@ -86,8 +86,8 @@ func ParseExactSeverities(raws []string) ([]int, error) {
 //     path^=value (prefix string), path~=value (contains string)
 //   - typed form: path:op[:type[:value]]
 //     (e.g. task.attempt:eq:integer:1, http.status:gte:integer:500,
-//      http.path:prefix:string:/api/, http.ok:eq:boolean:true,
-//      latency:eq:real:1.5, err:eq:null:, key:missing, key:exists)
+//     http.path:prefix:string:/api/, http.ok:eq:boolean:true,
+//     latency:eq:real:1.5, err:eq:null:, key:missing, key:exists)
 func ParsePredicate(raw string) (model.Predicate, error) {
 	if raw == "" {
 		return model.Predicate{}, errors.New("predicate must not be empty")

@@ -140,8 +140,8 @@ func (s *Store) ReadPage(ctx context.Context, scope model.Scope, q model.Query) 
 			sevs, _ := model.NormalizeSeverities(q.Severities)
 			issued = cursorBody{
 				V: 1, Epoch: epoch, WS: scope.WorkspaceID,
-				Sources:      append([]string(nil), q.Sources...),
-				From:         q.From, To: q.To, Sev: q.MinSeverity,
+				Sources: append([]string(nil), q.Sources...),
+				From:    q.From, To: q.To, Sev: q.MinSeverity,
 				Severities:   sevs,
 				TraceID:      q.TraceID,
 				Terms:        append([]string(nil), q.Terms...),

@@ -17,7 +17,7 @@ func SeverityBand(n int) (lo, hi int, ok bool) {
 	if n < 1 || n > 24 {
 		return 0, 0, false
 	}
-	base := ((n - 1) / 4) * 4 + 1
+	base := ((n-1)/4)*4 + 1
 	return base, base + 3, true
 }
 

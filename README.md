@@ -155,14 +155,23 @@ defer func() {
 handler := ledgeClient.WrapHTTP(myMux)
 ```
 
-### 4. Query, Tail, and Triage from the CLI
+### 4. Install & Use the Remote CLI (Linux & macOS)
+
+Install the portable pure-Go CLI (`./cmd/ledge-cli`) and configure your Ledge
+host/URL and `0600` read-only API token with the interactive TUI (or skip the
+TUI via flags / `LEDGE_*` env vars — see [docs/CLI.md](docs/CLI.md)):
 
 ```bash
-export LEDGE_URL="https://<PUBLIC_HOST>"
+# Interactive TUI wizard (Linux & macOS):
+scripts/install-cli.sh
 
-ledge query --token-file /etc/ledge/read.token --since 1h --severity ERROR --format compact
-ledge tail  --token-file /etc/ledge/read.token --source src_demo_api
-ledge errors list --token-file /etc/ledge/read.token --status open
+# Or non-interactive with flags/env vars:
+printf '%s\n' '<API_READ_TOKEN>' | scripts/install-cli.sh --host '<PUBLIC_HOST>' --token-stdin
+
+# Once configured (~/.config/ledge/cli.json + 0600 read.token):
+ledge query --since 1h --severity ERROR --format compact
+ledge tail  --source src_demo_api
+ledge errors list --status open
 ```
 
 ---

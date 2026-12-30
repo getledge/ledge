@@ -31,39 +31,78 @@ var validPresets = map[string]struct{}{
 }
 
 type commonFlags struct {
-	baseURL   string
-	tokenFile string
-	caCert    string
-	timeout   time.Duration
+	configPath string
+	baseURL    string
+	tokenFile  string
+	caCert     string
+	timeout    durationFlag
 }
 
 func bindCommonFlags(fs *flag.FlagSet, c *commonFlags) {
+	c.timeout.val = DefaultTimeout
+	fs.StringVar(&c.configPath, "config", "", "0600 CLI config JSON path (or LEDGE_CONFIG, default ~/.config/ledge/cli.json)")
 	fs.StringVar(&c.baseURL, "url", "", "Ledge base URL (or LEDGE_URL)")
-	fs.StringVar(&c.tokenFile, "token-file", "", "0600 file containing read API token (or LEDGE_READ_TOKEN)")
-	fs.StringVar(&c.caCert, "ca-cert", "", "optional PEM CA bundle path for HTTPS")
-	fs.DurationVar(&c.timeout, "timeout", DefaultTimeout, "HTTP request timeout")
+	fs.StringVar(&c.tokenFile, "token-file", "", "0600 file containing read API token (or LEDGE_TOKEN_FILE / LEDGE_READ_TOKEN)")
+	fs.StringVar(&c.caCert, "ca-cert", "", "optional PEM CA bundle path for HTTPS (or LEDGE_CA_CERT)")
+	fs.Var(&c.timeout, "timeout", "HTTP request timeout (or LEDGE_TIMEOUT, default 15s)")
 }
 
 func (c commonFlags) buildClient() (*Client, string, error) {
-	rawURL := c.baseURL
-	if rawURL == "" {
-		rawURL = os.Getenv(envURL)
-	}
-	if c.timeout <= 0 {
-		return nil, "", errors.New("--timeout must be positive")
-	}
-	if _, err := ValidateBaseURL(rawURL); err != nil {
-		return nil, "", err
-	}
-	tok, err := LoadToken(c.tokenFile)
+	fileCfg, err := loadEffectiveConfig(c.configPath)
 	if err != nil {
 		return nil, "", err
 	}
+
+	rawURL := strings.TrimSpace(c.baseURL)
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(os.Getenv(envURL))
+	}
+	if rawURL == "" {
+		rawURL = fileCfg.URL
+	}
+
+	timeout := DefaultTimeout
+	if c.timeout.set {
+		timeout = c.timeout.val
+	} else if rawTimeout := strings.TrimSpace(os.Getenv(envTimeout)); rawTimeout != "" {
+		d, err := time.ParseDuration(rawTimeout)
+		if err != nil || d <= 0 {
+			return nil, "", fmt.Errorf("invalid %s %q: must be a positive duration", envTimeout, rawTimeout)
+		}
+		timeout = d
+	} else if fileCfg.Timeout != "" {
+		d, err := time.ParseDuration(fileCfg.Timeout)
+		if err != nil || d <= 0 {
+			return nil, "", fmt.Errorf("invalid config timeout %q: must be a positive duration", fileCfg.Timeout)
+		}
+		timeout = d
+	}
+	if timeout <= 0 {
+		return nil, "", errors.New("--timeout must be positive")
+	}
+
+	if _, err := ValidateBaseURL(rawURL); err != nil {
+		return nil, "", err
+	}
+
+	tok, err := LoadTokenWithFallback(c.tokenFile, fileCfg.TokenFile)
+	if err != nil {
+		return nil, "", err
+	}
+
+	caCert := strings.TrimSpace(c.caCert)
+	if caCert == "" {
+		caCert = strings.TrimSpace(os.Getenv(envCACert))
+	}
+	if caCert == "" {
+		caCert = fileCfg.CACert
+	}
+
 	client, err := NewClient(ClientConfig{
 		BaseURL:    rawURL,
 		Token:      tok,
-		CACertPath: c.caCert,
-		Timeout:    c.timeout,
+		CACertPath: caCert,
+		Timeout:    timeout,
 	})
 	if err != nil {
 		return nil, "", err

@@ -50,6 +50,15 @@ var tmpl = template.Must(template.New("root").Funcs(template.FuncMap{
 		}
 		return false
 	},
+	"hasSeverity": func(selected []int, n int) bool {
+		for _, s := range selected {
+			lo, hi, ok := model.SeverityBand(s)
+			if ok && n >= lo && n <= hi {
+				return true
+			}
+		}
+		return false
+	},
 	"shortTrace": func(s string) string {
 		if len(s) > 8 {
 			return s[:8]
@@ -135,47 +144,50 @@ type savedInfo struct {
 }
 
 type view struct {
-	ActiveNav       string
-	CSRF            string
-	Role            string
-	WorkspaceID     string
-	Subject         string
-	IsOperator      bool
-	IsOwner         bool
-	Query           model.Query
-	Rows            []model.Record
-	NextCursor      string
-	PageCursor      string
-	Detail          *model.Record
-	Attrs           []attrNode
-	Surrounding     *sqlite.SurroundingResult
-	Histogram       *histogramView
-	CLICommand      string
-	Status          string
-	Code            string
-	Generation      string
-	Sequence        string
-	Selection       string
-	OriginID        string
-	Sources         []sourceInfo
-	SourcesOK       bool
-	Saved           []savedInfo
-	Preset          string
-	TermFields      []string
-	PredFields      []predInput
-	Window          string
-	Focus           string
-	NoEvents        bool
-	SuppressResults bool
-	SyncFilters     bool
-	Partial         bool
-	LiveStatus      string
-	LiveState       string
-	LiveReceived    string
-	LiveIngest      string
-	LiveAsOf        string
-	LiveCaught      bool
-	LiveIdle        bool
+	ActiveNav         string
+	CSRF              string
+	Role              string
+	WorkspaceID       string
+	Subject           string
+	IsOperator        bool
+	IsOwner           bool
+	Query             model.Query
+	Rows              []model.Record
+	NextCursor        string
+	PageCursor        string
+	Detail            *model.Record
+	Attrs             []attrNode
+	Surrounding       *sqlite.SurroundingResult
+	Histogram         *histogramView
+	CLICommand        string
+	Status            string
+	Code              string
+	Generation        string
+	Sequence          string
+	Selection         string
+	OriginID          string
+	Sources           []sourceInfo
+	SourcesOK         bool
+	Saved             []savedInfo
+	Preset            string
+	QueryBar          string
+	QueryBarHash      string
+	TermFields        []string
+	ExcludeTermFields []string
+	PredFields        []predInput
+	Window            string
+	Focus             string
+	NoEvents          bool
+	SuppressResults   bool
+	SyncFilters       bool
+	Partial           bool
+	LiveStatus        string
+	LiveState         string
+	LiveReceived      string
+	LiveIngest        string
+	LiveAsOf          string
+	LiveCaught        bool
+	LiveIdle          bool
 }
 
 // beforeRender runs at the start of render when a test installs it.

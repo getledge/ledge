@@ -137,14 +137,17 @@ func (s *Store) ReadPage(ctx context.Context, scope model.Scope, q model.Query) 
 		page.Rows = recs
 		page.steps = budget.stepCount()
 		if more && len(recs) > 0 {
+			sevs, _ := model.NormalizeSeverities(q.Severities)
 			issued = cursorBody{
 				V: 1, Epoch: epoch, WS: scope.WorkspaceID,
 				Sources: append([]string(nil), q.Sources...),
 				From:    q.From, To: q.To, Sev: q.MinSeverity,
-				TraceID: q.TraceID,
-				Terms:   append([]string(nil), q.Terms...),
-				Preds:   append([]model.Predicate(nil), q.Predicates...),
-				Limit:   q.Limit, Horizon: ks.horizon, Cutoff: ks.cutoff,
+				Severities:   sevs,
+				TraceID:      q.TraceID,
+				Terms:        append([]string(nil), q.Terms...),
+				ExcludeTerms: append([]string(nil), q.ExcludeTerms...),
+				Preds:        append([]model.Predicate(nil), q.Predicates...),
+				Limit:        q.Limit, Horizon: ks.horizon, Cutoff: ks.cutoff,
 				HasLast: true, LastT: lastT, LastID: lastID,
 				Exp: s.now().Add(cursorTTL).UnixMicro(),
 			}
@@ -450,15 +453,17 @@ func (s *Store) FiltersFromCursor(ctx context.Context, scope model.Scope, token 
 			}
 		}
 		q = model.Query{
-			Sources:     append([]string(nil), body.Sources...),
-			From:        body.From,
-			To:          body.To,
-			MinSeverity: body.Sev,
-			TraceID:     body.TraceID,
-			Terms:       append([]string(nil), body.Terms...),
-			Predicates:  preds,
-			Limit:       body.Limit,
-			Cursor:      token,
+			Sources:      append([]string(nil), body.Sources...),
+			From:         body.From,
+			To:           body.To,
+			MinSeverity:  body.Sev,
+			Severities:   append([]int(nil), body.Severities...),
+			TraceID:      body.TraceID,
+			Terms:        append([]string(nil), body.Terms...),
+			ExcludeTerms: append([]string(nil), body.ExcludeTerms...),
+			Predicates:   preds,
+			Limit:        body.Limit,
+			Cursor:       token,
 		}
 		return nil
 	})
@@ -572,10 +577,16 @@ func buildSearchSQL(q model.Query, ks keyset, order joinOrder) (string, []any, e
 	}
 	if len(q.Terms) > 0 {
 		b.WriteString(` AND logs_fts MATCH ?`)
-		args = append(args, ftsMatch(q.Terms))
+		args = append(args, ftsMatchWithExcludes(q.Terms, q.ExcludeTerms))
+	} else if len(q.ExcludeTerms) > 0 {
+		b.WriteString(` AND NOT EXISTS (SELECT 1 FROM logs_fts WHERE logs_fts.rowid = l.ingest_id AND logs_fts MATCH ?)`)
+		args = append(args, ftsMatchOr(q.ExcludeTerms))
 	}
-	b.WriteString(` AND l.event_time >= ? AND l.event_time < ? AND l.received_at >= ? AND l.severity_number >= ? AND l.ingest_id <= ?`)
-	args = append(args, from.UTC().UnixMicro(), to.UTC().UnixMicro(), ks.cutoff, q.MinSeverity, ks.horizon)
+	b.WriteString(` AND l.event_time >= ? AND l.event_time < ? AND l.received_at >= ?`)
+	args = append(args, from.UTC().UnixMicro(), to.UTC().UnixMicro(), ks.cutoff)
+	appendSeverityClause(&b, &args, q.MinSeverity, q.Severities)
+	b.WriteString(` AND l.ingest_id <= ?`)
+	args = append(args, ks.horizon)
 	if ks.hasLast {
 		b.WriteString(` AND (l.event_time < ? OR (l.event_time = ? AND l.ingest_id < ?))`)
 		args = append(args, ks.lastT, ks.lastT, ks.lastID)
@@ -596,6 +607,46 @@ func ftsMatch(terms []string) string {
 		parts[i] = `"` + strings.ReplaceAll(t, `"`, `""`) + `"`
 	}
 	return strings.Join(parts, " AND ")
+}
+
+func ftsMatchOr(terms []string) string {
+	parts := make([]string, len(terms))
+	for i, t := range terms {
+		parts[i] = `"` + strings.ReplaceAll(t, `"`, `""`) + `"`
+	}
+	return strings.Join(parts, " OR ")
+}
+
+func ftsMatchWithExcludes(terms, excludeTerms []string) string {
+	pos := ftsMatch(terms)
+	if len(excludeTerms) == 0 {
+		return pos
+	}
+	return "(" + pos + ") NOT (" + ftsMatchOr(excludeTerms) + ")"
+}
+
+func appendSeverityClause(b *strings.Builder, args *[]any, minSeverity int, severities []int) {
+	bands := model.SeverityBands(severities)
+	if len(bands) == 0 {
+		b.WriteString(` AND l.severity_number >= ?`)
+		*args = append(*args, minSeverity)
+		return
+	}
+	b.WriteString(` AND (`)
+	for i, band := range bands {
+		if i > 0 {
+			b.WriteString(` OR `)
+		}
+		b.WriteString(`(l.severity_number >= ? AND l.severity_number <= ?)`)
+		*args = append(*args, band[0], band[1])
+	}
+	b.WriteByte(')')
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLike(s string) string {
+	return likeEscaper.Replace(s)
 }
 
 func appendPredicate(b *strings.Builder, args *[]any, p model.Predicate) error {
@@ -682,6 +733,52 @@ func appendPredicate(b *strings.Builder, args *[]any, p model.Predicate) error {
 		default:
 			return ErrStorage
 		}
+		return nil
+	case "gt", "gte", "lt", "lte":
+		var opSQL string
+		switch p.Op {
+		case "gt":
+			opSQL = ">"
+		case "gte":
+			opSQL = ">="
+		case "lt":
+			opSQL = "<"
+		case "lte":
+			opSQL = "<="
+		}
+		switch p.Type {
+		case "integer":
+			n, err := strconv.ParseInt(bytesTrim(p.Value), 10, 64)
+			if err != nil {
+				return ErrStorage
+			}
+			b.WriteString(` AND json_type(l.attributes, ?) = 'integer' AND json_extract(l.attributes, ?) ` + opSQL + ` ?`)
+			*args = append(*args, path, path, n)
+		case "real":
+			f, err := strconv.ParseFloat(bytesTrim(p.Value), 64)
+			if err != nil {
+				return ErrStorage
+			}
+			b.WriteString(` AND json_type(l.attributes, ?) = 'real' AND json_extract(l.attributes, ?) ` + opSQL + ` ?`)
+			*args = append(*args, path, path, f)
+		default:
+			return ErrStorage
+		}
+		return nil
+	case "prefix", "contains":
+		if p.Type != "string" {
+			return ErrStorage
+		}
+		var s string
+		if err := jsonUnmarshal(p.Value, &s); err != nil || s == "" {
+			return ErrStorage
+		}
+		pattern := escapeLike(s) + "%"
+		if p.Op == "contains" {
+			pattern = "%" + pattern
+		}
+		b.WriteString(` AND json_type(l.attributes, ?) = 'text' AND json_extract(l.attributes, ?) LIKE ? ESCAPE '\'`)
+		*args = append(*args, path, path, pattern)
 		return nil
 	default:
 		return ErrStorage

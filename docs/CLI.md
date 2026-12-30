@@ -133,8 +133,9 @@ Runs a bounded historical search via `POST /api/v1/query`.
 Key flags:
 - Time window: `--since <duration>` (default `15m` when `--from`/`--to`/`--view`/`--preset`/`--cursor` are not set), `--from <RFC3339>`, `--to <RFC3339>`, `--preset <5m|15m|1h|24h>`
 - Saved view & pagination: `--view <name>`, `--limit <1..200>` (default `50`), `--cursor <token>`
-- Filters: `--source <id>` (repeatable), `--severity <TRACE|DEBUG|INFO|WARN|ERROR|FATAL|1..24>`, `--term <phrase>` (repeatable), `--trace-id <32-hex>`, `--pred <expr>` (repeatable)
-  - `--pred` supports both string shorthand (`env=staging`, `http.method=GET`) and explicit typed forms (`task.attempt:eq:integer:1`, `http.ok:eq:boolean:true`, `latency:eq:real:1.5`, `err:eq:null:`, `optional.key:missing`)
+- Unified Query Bar: `--q <expr>` (single query string supporting bare words / `"quoted phrases"`, `-word` / `-"phrase"`, `level:WARN,ERROR`, `level>=WARN`, `source:src_demo_api`, `trace:<32-hex>`, `path=val`, `path!=val`, `path>n`, `path>=n`, `path<n`, `path<=n`, `path^=val`, `path~=val`, `path:*`, `-path:*`)
+- Filters: `--source <id>` (repeatable), `--severity <TRACE|DEBUG|INFO|WARN|ERROR|FATAL|1..24>` (minimum severity), `--exact-severity <LEVEL>` (repeatable or comma-separated exact OTel severity band filter), `--term <phrase>` (repeatable), `--exclude-term <phrase>` (repeatable; combined with `--term` max 8), `--trace-id <32-hex>`, `--pred <expr>` (repeatable)
+  - `--pred` supports concise shorthand (`env=staging`, `env!=staging`, `http.status>=500`, `latency>1.5`, `http.path^=/api/`, `msg~=timeout`) and explicit typed forms (`task.attempt:eq:integer:1`, `http.status:gte:integer:500`, `http.path:prefix:string:/api/`, `msg:contains:string:timeout`, `http.ok:eq:boolean:true`, `latency:eq:real:1.5`, `err:eq:null:`, `optional.key:missing`, `optional.key:exists`)
 - Output & gating: `--format <compact|jsonl|json>` (default `compact`), `--fail-on-match`
 
 ```bash
@@ -143,9 +144,20 @@ ledge query \
   --token-file /etc/ledge/read.token \
   --since 1h \
   --source src_demo_api \
-  --severity ERROR \
-  --pred "task.attempt:eq:integer:2" \
+  --exact-severity WARN \
+  --exact-severity ERROR \
+  --pred "http.status>=500" \
+  --pred "http.path^=/api/" \
   --term "payment timeout" \
+  --exclude-term "healthcheck" \
+  --format compact
+
+# Or with the unified query bar expression:
+ledge query \
+  --url "https://<PUBLIC_HOST>" \
+  --token-file /etc/ledge/read.token \
+  --since 1h \
+  --q 'source:src_demo_api level:WARN,ERROR http.status>=500 http.path^=/api/ -healthcheck "payment timeout"' \
   --format compact
 ```
 
@@ -164,7 +176,7 @@ reports `gap: true` and backs off automatically on `429` or `503` responses.
 Exits cleanly with `0` on `SIGINT`/`SIGTERM`.
 
 Key flags:
-- Filters: `--source` (repeatable), `--severity`, `--term` (repeatable), `--pred` (repeatable), `--trace-id`
+- Filters: `--q <expr>`, `--source` (repeatable), `--severity`, `--exact-severity` (repeatable), `--term` (repeatable), `--exclude-term` (repeatable), `--pred` (repeatable), `--trace-id`
 - Polling: `--limit <1..200>` (default `50`), `--interval <duration>` (default `1s`, minimum `250ms`), `--once` (initial tail only then exit `0`), `--max-polls <N>` (`0` = unlimited)
 - Output: `--format <compact|jsonl>` (default `compact`)
 

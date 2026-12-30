@@ -12,13 +12,15 @@ import (
 // SavedView is a relative investigation filter set. It stores the preset,
 // not a frozen absolute window.
 type SavedView struct {
-	Name        string
-	Preset      string
-	MinSeverity int
-	TraceID     string
-	Sources     []string
-	Terms       []string
-	Predicates  []model.Predicate
+	Name         string
+	Preset       string
+	MinSeverity  int
+	Severities   []int
+	TraceID      string
+	Sources      []string
+	Terms        []string
+	ExcludeTerms []string
+	Predicates   []model.Predicate
 }
 
 const maxSavedViews = 16
@@ -65,7 +67,7 @@ func (s *Store) ListViews(ctx context.Context, workspace string) ([]SavedView, e
 	}
 	var out []SavedView
 	err := s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
-		rows, err := conn.QueryContext(ctx, `SELECT name, preset, min_severity, sources, terms, predicates, trace_id
+		rows, err := conn.QueryContext(ctx, `SELECT name, preset, min_severity, sources, terms, predicates, trace_id, exclude_terms, severities
 			FROM saved_views WHERE workspace_id = ? ORDER BY name`, workspace)
 		if err != nil {
 			return err
@@ -73,8 +75,8 @@ func (s *Store) ListViews(ctx context.Context, workspace string) ([]SavedView, e
 		defer rows.Close()
 		for rows.Next() {
 			var v SavedView
-			var sources, terms, preds string
-			if err := rows.Scan(&v.Name, &v.Preset, &v.MinSeverity, &sources, &terms, &preds, &v.TraceID); err != nil {
+			var sources, terms, preds, excludeTerms, severities string
+			if err := rows.Scan(&v.Name, &v.Preset, &v.MinSeverity, &sources, &terms, &preds, &v.TraceID, &excludeTerms, &severities); err != nil {
 				return err
 			}
 			if err := json.Unmarshal([]byte(sources), &v.Sources); err != nil {
@@ -85,6 +87,16 @@ func (s *Store) ListViews(ctx context.Context, workspace string) ([]SavedView, e
 			}
 			if preds != "" && preds != "null" {
 				if err := json.Unmarshal([]byte(preds), &v.Predicates); err != nil {
+					return ErrStorage
+				}
+			}
+			if excludeTerms != "" && excludeTerms != "null" {
+				if err := json.Unmarshal([]byte(excludeTerms), &v.ExcludeTerms); err != nil {
+					return ErrStorage
+				}
+			}
+			if severities != "" && severities != "null" {
+				if err := json.Unmarshal([]byte(severities), &v.Severities); err != nil {
 					return ErrStorage
 				}
 			}
@@ -114,7 +126,23 @@ func (s *Store) SaveView(ctx context.Context, workspace string, v SavedView) err
 	if err != nil {
 		return ErrStorage
 	}
-	return s.SubmitMaintenance(ctx, len(sources)+len(terms)+len(preds)+len(v.TraceID), func(ctx context.Context) error {
+	excludeTermsSlice := v.ExcludeTerms
+	if excludeTermsSlice == nil {
+		excludeTermsSlice = []string{}
+	}
+	excludeTerms, err := json.Marshal(excludeTermsSlice)
+	if err != nil {
+		return ErrStorage
+	}
+	sevsSlice := v.Severities
+	if sevsSlice == nil {
+		sevsSlice = []int{}
+	}
+	severities, err := json.Marshal(sevsSlice)
+	if err != nil {
+		return ErrStorage
+	}
+	return s.SubmitMaintenance(ctx, len(sources)+len(terms)+len(preds)+len(v.TraceID)+len(excludeTerms)+len(severities), func(ctx context.Context) error {
 		var n int
 		if err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM saved_views WHERE workspace_id = ? AND name != ?`, workspace, v.Name).Scan(&n); err != nil {
 			return err
@@ -122,16 +150,18 @@ func (s *Store) SaveView(ctx context.Context, workspace string, v SavedView) err
 		if n >= maxSavedViews {
 			return ErrViewLimit
 		}
-		_, err := s.writer.ExecContext(ctx, `INSERT INTO saved_views(workspace_id, name, preset, min_severity, sources, terms, predicates, trace_id)
-			VALUES(?,?,?,?,?,?,?,?)
+		_, err := s.writer.ExecContext(ctx, `INSERT INTO saved_views(workspace_id, name, preset, min_severity, sources, terms, predicates, trace_id, exclude_terms, severities)
+			VALUES(?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(workspace_id, name) DO UPDATE SET
 				preset = excluded.preset,
 				min_severity = excluded.min_severity,
 				sources = excluded.sources,
 				terms = excluded.terms,
 				predicates = excluded.predicates,
-				trace_id = excluded.trace_id`,
-			workspace, v.Name, v.Preset, v.MinSeverity, string(sources), string(terms), string(preds), v.TraceID)
+				trace_id = excluded.trace_id,
+				exclude_terms = excluded.exclude_terms,
+				severities = excluded.severities`,
+			workspace, v.Name, v.Preset, v.MinSeverity, string(sources), string(terms), string(preds), v.TraceID, string(excludeTerms), string(severities))
 		return err
 	})
 }

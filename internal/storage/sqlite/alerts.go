@@ -1165,12 +1165,12 @@ func (s *Store) GetSavedView(ctx context.Context, workspaceID, name string) (Sav
 	}
 	var v SavedView
 	err := s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
-		var sources, terms, preds string
+		var sources, terms, preds, excludeTerms, severities string
 		err := conn.QueryRowContext(ctx,
-			`SELECT name, preset, min_severity, sources, terms, predicates, trace_id
+			`SELECT name, preset, min_severity, sources, terms, predicates, trace_id, exclude_terms, severities
 			 FROM saved_views WHERE workspace_id = ? AND name = ?`,
 			workspaceID, name,
-		).Scan(&v.Name, &v.Preset, &v.MinSeverity, &sources, &terms, &preds, &v.TraceID)
+		).Scan(&v.Name, &v.Preset, &v.MinSeverity, &sources, &terms, &preds, &v.TraceID, &excludeTerms, &severities)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -1185,6 +1185,16 @@ func (s *Store) GetSavedView(ctx context.Context, workspaceID, name string) (Sav
 		}
 		if preds != "" && preds != "null" {
 			if err := json.Unmarshal([]byte(preds), &v.Predicates); err != nil {
+				return ErrStorage
+			}
+		}
+		if excludeTerms != "" && excludeTerms != "null" {
+			if err := json.Unmarshal([]byte(excludeTerms), &v.ExcludeTerms); err != nil {
+				return ErrStorage
+			}
+		}
+		if severities != "" && severities != "null" {
+			if err := json.Unmarshal([]byte(severities), &v.Severities); err != nil {
 				return ErrStorage
 			}
 		}

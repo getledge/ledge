@@ -77,6 +77,11 @@
 {{if .IsOperator}}<p><a href="/admin/sources">Register source</a></p>{{else}}<p>Ask a workspace operator to register a source.</p>{{end}}
 </div>
 {{end}}
+<div class="field-group query-bar-group">
+<label class="side-label" for="f-query-bar">Query bar</label>
+<input type="text" id="f-query-bar" class="mono-input query-bar-input" name="q" value="{{.QueryBar}}" maxlength="1024" autocomplete="off" placeholder='level:ERROR http.status>=500 -health "timeout"'>
+<input type="hidden" id="f-q-hash" name="q_hash" value="{{.QueryBarHash}}">
+</div>
 <div class="field-group">
 <label class="side-label" for="source-select">Sources</label>
 <select id="source-select" class="source-multiselect" name="source" multiple size="4"{{if eq .Focus "source"}} autofocus{{end}}>
@@ -115,6 +120,17 @@
 <option value="17"{{if eq .Query.MinSeverity 17}} selected{{end}}>ERROR</option>
 <option value="21"{{if eq .Query.MinSeverity 21}} selected{{end}}>FATAL</option>
 </select>
+<div class="exact-sev-group" role="group" aria-label="Exact severities">
+<span class="mini-label">Exact severities (overrides min)</span>
+<div class="sev-checks">
+<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="1"{{if hasSeverity .Query.Severities 1}} checked{{end}}><span>TRACE</span></label>
+<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="5"{{if hasSeverity .Query.Severities 5}} checked{{end}}><span>DEBUG</span></label>
+<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="9"{{if hasSeverity .Query.Severities 9}} checked{{end}}><span>INFO</span></label>
+<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="13"{{if hasSeverity .Query.Severities 13}} checked{{end}}><span>WARN</span></label>
+<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="17"{{if hasSeverity .Query.Severities 17}} checked{{end}}><span>ERROR</span></label>
+<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="21"{{if hasSeverity .Query.Severities 21}} checked{{end}}><span>FATAL</span></label>
+</div>
+</div>
 </div>
 <div class="field-group">
 <label class="side-label" for="f-trace-id">Trace ID</label>
@@ -134,6 +150,19 @@
 {{end}}
 </div>
 <div class="field-group">
+<div class="side-title-row"><span class="side-label-inline">Exclude terms (NOT)</span><span class="env-tag">{{len .ExcludeTermFields}} / 8</span></div>
+{{range $i, $t := .ExcludeTermFields}}
+<div class="pair term-row">
+<label class="sr-only" for="exclude-term-{{add $i 1}}">Exclude term {{add $i 1}}</label>
+<input type="text" id="exclude-term-{{add $i 1}}" class="mono-input" name="exclude_term" value="{{$t}}" maxlength="128" placeholder="exclude keyword or phrase">
+<button type="submit" class="btn-secondary btn-compact" name="intent" value="remove_exclude_term:{{$i}}" id="btn-remove-exclude-term-{{add $i 1}}" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop" title="Remove exclude term">×</button>
+</div>
+{{end}}
+{{if lt (len .ExcludeTermFields) 8}}
+<button type="submit" class="btn-ghost btn-full" name="intent" value="add_exclude_term" id="btn-add-exclude-term" hx-post="/investigate/search" hx-target="#filters" hx-swap="outerHTML" hx-sync="#filters:drop">+ Add exclude</button>
+{{end}}
+</div>
+<div class="field-group">
 <div class="side-title-row"><span class="side-label-inline">Attributes</span><span class="env-tag">Predicates: {{len .Query.Predicates}} active</span></div>
 {{range $i, $p := .PredFields}}
 <div class="pair pred-card">
@@ -143,6 +172,12 @@
 <select name="op" aria-label="Operator {{add $i 1}}">
 <option value="eq"{{if eq $p.Op "eq"}} selected{{end}}>eq</option>
 <option value="neq"{{if eq $p.Op "neq"}} selected{{end}}>neq</option>
+<option value="gt"{{if eq $p.Op "gt"}} selected{{end}}>gt</option>
+<option value="gte"{{if eq $p.Op "gte"}} selected{{end}}>gte</option>
+<option value="lt"{{if eq $p.Op "lt"}} selected{{end}}>lt</option>
+<option value="lte"{{if eq $p.Op "lte"}} selected{{end}}>lte</option>
+<option value="prefix"{{if eq $p.Op "prefix"}} selected{{end}}>prefix</option>
+<option value="contains"{{if eq $p.Op "contains"}} selected{{end}}>contains</option>
 <option value="exists"{{if eq $p.Op "exists"}} selected{{end}}>exists</option>
 <option value="missing"{{if eq $p.Op "missing"}} selected{{end}}>missing</option>
 </select>

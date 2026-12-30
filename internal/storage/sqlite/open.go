@@ -147,6 +147,8 @@ func (s *Store) ensureSearchSchema(ctx context.Context) error {
 			terms TEXT NOT NULL,
 			predicates TEXT NOT NULL,
 			trace_id TEXT NOT NULL DEFAULT '',
+			exclude_terms TEXT NOT NULL DEFAULT '[]',
+			severities TEXT NOT NULL DEFAULT '[]',
 			PRIMARY KEY (workspace_id, name)
 		)`,
 		createErrorIssuesTableSQL,
@@ -167,6 +169,24 @@ func (s *Store) ensureSearchSchema(ctx context.Context) error {
 	}
 	if !hasTraceID {
 		if _, err := s.writer.ExecContext(ctx, `ALTER TABLE saved_views ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	hasExcludeTerms, err := hasColumn(ctx, s.writer, "saved_views", "exclude_terms")
+	if err != nil {
+		return err
+	}
+	if !hasExcludeTerms {
+		if _, err := s.writer.ExecContext(ctx, `ALTER TABLE saved_views ADD COLUMN exclude_terms TEXT NOT NULL DEFAULT '[]'`); err != nil {
+			return err
+		}
+	}
+	hasSeverities, err := hasColumn(ctx, s.writer, "saved_views", "severities")
+	if err != nil {
+		return err
+	}
+	if !hasSeverities {
+		if _, err := s.writer.ExecContext(ctx, `ALTER TABLE saved_views ADD COLUMN severities TEXT NOT NULL DEFAULT '[]'`); err != nil {
 			return err
 		}
 	}

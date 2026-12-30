@@ -23,23 +23,25 @@ var (
 )
 
 type cursorBody struct {
-	V       int               `json:"v"`
-	Epoch   string            `json:"epoch"`
-	WS      string            `json:"ws"`
-	Sources []string          `json:"sources"`
-	From    string            `json:"from"`
-	To      string            `json:"to"`
-	Sev     int               `json:"sev"`
-	TraceID string            `json:"trace_id,omitempty"`
-	Terms   []string          `json:"terms"`
-	Preds   []model.Predicate `json:"preds"`
-	Limit   int               `json:"limit"`
-	Horizon int64             `json:"horizon"`
-	Cutoff  int64             `json:"cutoff"`
-	HasLast bool              `json:"has_last"`
-	LastT   int64             `json:"last_t"`
-	LastID  int64             `json:"last_id"`
-	Exp     int64             `json:"exp"`
+	V            int               `json:"v"`
+	Epoch        string            `json:"epoch"`
+	WS           string            `json:"ws"`
+	Sources      []string          `json:"sources"`
+	From         string            `json:"from"`
+	To           string            `json:"to"`
+	Sev          int               `json:"sev"`
+	Severities   []int             `json:"severities,omitempty"`
+	TraceID      string            `json:"trace_id,omitempty"`
+	Terms        []string          `json:"terms"`
+	ExcludeTerms []string          `json:"exclude_terms,omitempty"`
+	Preds        []model.Predicate `json:"preds"`
+	Limit        int               `json:"limit"`
+	Horizon      int64             `json:"horizon"`
+	Cutoff       int64             `json:"cutoff"`
+	HasLast      bool              `json:"has_last"`
+	LastT        int64             `json:"last_t"`
+	LastID       int64             `json:"last_id"`
+	Exp          int64             `json:"exp"`
 }
 
 func signCursor(key []byte, body cursorBody) (string, error) {
@@ -84,7 +86,10 @@ func filtersMatch(q model.Query, b cursorBody) bool {
 	if q.From != b.From || q.To != b.To || q.MinSeverity != b.Sev || q.TraceID != b.TraceID || q.Limit != b.Limit {
 		return false
 	}
-	if !stringSliceEq(q.Sources, b.Sources) || !stringSliceEq(q.Terms, b.Terms) {
+	if !severitiesEq(q.Severities, b.Severities) {
+		return false
+	}
+	if !stringSliceEq(q.Sources, b.Sources) || !stringSliceEq(q.Terms, b.Terms) || !stringSliceEq(q.ExcludeTerms, b.ExcludeTerms) {
 		return false
 	}
 	if len(q.Predicates) != len(b.Preds) {
@@ -92,6 +97,20 @@ func filtersMatch(q model.Query, b cursorBody) bool {
 	}
 	for i := range q.Predicates {
 		if !predEq(q.Predicates[i], b.Preds[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func severitiesEq(a, b []int) bool {
+	na, err1 := model.NormalizeSeverities(a)
+	nb, err2 := model.NormalizeSeverities(b)
+	if err1 != nil || err2 != nil || len(na) != len(nb) {
+		return false
+	}
+	for i := range na {
+		if na[i] != nb[i] {
 			return false
 		}
 	}

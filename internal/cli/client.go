@@ -71,13 +71,16 @@ type apiErrorEnvelope struct {
 
 // QueryRequest is the JSON request payload for POST /api/v1/query.
 type QueryRequest struct {
+	Q                string            `json:"q,omitempty"`
 	From             string            `json:"from,omitempty"`
 	To               string            `json:"to,omitempty"`
 	Preset           string            `json:"preset,omitempty"`
 	View             string            `json:"view,omitempty"`
 	Sources          []string          `json:"sources,omitempty"`
 	MinSeverity      int               `json:"min_severity,omitempty"`
+	Severities       []int             `json:"severities,omitempty"`
 	Terms            []string          `json:"terms,omitempty"`
+	ExcludeTerms     []string          `json:"exclude_terms,omitempty"`
 	Predicates       []model.Predicate `json:"predicates,omitempty"`
 	TraceID          string            `json:"trace_id,omitempty"`
 	Limit            int               `json:"limit,omitempty"`
@@ -120,23 +123,29 @@ type EventResponse struct {
 
 // LiveTailRequest is the JSON request payload for POST /api/v1/live/tail.
 type LiveTailRequest struct {
-	Sources     []string          `json:"sources,omitempty"`
-	MinSeverity int               `json:"min_severity,omitempty"`
-	Terms       []string          `json:"terms,omitempty"`
-	Predicates  []model.Predicate `json:"predicates,omitempty"`
-	TraceID     string            `json:"trace_id,omitempty"`
-	Limit       int               `json:"limit,omitempty"`
+	Q            string            `json:"q,omitempty"`
+	Sources      []string          `json:"sources,omitempty"`
+	MinSeverity  int               `json:"min_severity,omitempty"`
+	Severities   []int             `json:"severities,omitempty"`
+	Terms        []string          `json:"terms,omitempty"`
+	ExcludeTerms []string          `json:"exclude_terms,omitempty"`
+	Predicates   []model.Predicate `json:"predicates,omitempty"`
+	TraceID      string            `json:"trace_id,omitempty"`
+	Limit        int               `json:"limit,omitempty"`
 }
 
 // LivePollRequest is the JSON request payload for POST /api/v1/live/poll.
 type LivePollRequest struct {
-	AfterID     int64             `json:"after_id"`
-	Sources     []string          `json:"sources,omitempty"`
-	MinSeverity int               `json:"min_severity,omitempty"`
-	Terms       []string          `json:"terms,omitempty"`
-	Predicates  []model.Predicate `json:"predicates,omitempty"`
-	TraceID     string            `json:"trace_id,omitempty"`
-	Limit       int               `json:"limit,omitempty"`
+	AfterID      int64             `json:"after_id"`
+	Q            string            `json:"q,omitempty"`
+	Sources      []string          `json:"sources,omitempty"`
+	MinSeverity  int               `json:"min_severity,omitempty"`
+	Severities   []int             `json:"severities,omitempty"`
+	Terms        []string          `json:"terms,omitempty"`
+	ExcludeTerms []string          `json:"exclude_terms,omitempty"`
+	Predicates   []model.Predicate `json:"predicates,omitempty"`
+	TraceID      string            `json:"trace_id,omitempty"`
+	Limit        int               `json:"limit,omitempty"`
 }
 
 // LiveResponse is the JSON response payload for live tail and poll endpoints.
@@ -161,13 +170,15 @@ type SourcesResponse struct {
 
 // SavedViewItem represents one saved investigation view from GET /api/v1/views.
 type SavedViewItem struct {
-	Name        string            `json:"name"`
-	Preset      string            `json:"preset"`
-	MinSeverity int               `json:"min_severity"`
-	TraceID     string            `json:"trace_id,omitempty"`
-	Sources     []string          `json:"sources"`
-	Terms       []string          `json:"terms"`
-	Predicates  []model.Predicate `json:"predicates,omitempty"`
+	Name         string            `json:"name"`
+	Preset       string            `json:"preset"`
+	MinSeverity  int               `json:"min_severity"`
+	Severities   []int             `json:"severities,omitempty"`
+	TraceID      string            `json:"trace_id,omitempty"`
+	Sources      []string          `json:"sources"`
+	Terms        []string          `json:"terms"`
+	ExcludeTerms []string          `json:"exclude_terms,omitempty"`
+	Predicates   []model.Predicate `json:"predicates,omitempty"`
 }
 
 // ViewsResponse is the JSON response payload for GET /api/v1/views.

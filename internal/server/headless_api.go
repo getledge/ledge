@@ -36,13 +36,16 @@ type apiErrorBody struct {
 }
 
 type apiQueryRequest struct {
+	Q                string            `json:"q"`
 	From             string            `json:"from"`
 	To               string            `json:"to"`
 	Preset           string            `json:"preset"`
 	View             string            `json:"view"`
 	Sources          []string          `json:"sources"`
 	MinSeverity      int               `json:"min_severity"`
+	Severities       []int             `json:"severities"`
 	Terms            []string          `json:"terms"`
+	ExcludeTerms     []string          `json:"exclude_terms"`
 	Predicates       []model.Predicate `json:"predicates"`
 	TraceID          string            `json:"trace_id"`
 	Limit            int               `json:"limit"`
@@ -63,22 +66,28 @@ type apiEventResponse struct {
 }
 
 type apiLiveTailRequest struct {
-	Sources     []string          `json:"sources"`
-	MinSeverity int               `json:"min_severity"`
-	Terms       []string          `json:"terms"`
-	Predicates  []model.Predicate `json:"predicates"`
-	TraceID     string            `json:"trace_id"`
-	Limit       int               `json:"limit"`
+	Q            string            `json:"q"`
+	Sources      []string          `json:"sources"`
+	MinSeverity  int               `json:"min_severity"`
+	Severities   []int             `json:"severities"`
+	Terms        []string          `json:"terms"`
+	ExcludeTerms []string          `json:"exclude_terms"`
+	Predicates   []model.Predicate `json:"predicates"`
+	TraceID      string            `json:"trace_id"`
+	Limit        int               `json:"limit"`
 }
 
 type apiLivePollRequest struct {
-	AfterID     int64             `json:"after_id"`
-	Sources     []string          `json:"sources"`
-	MinSeverity int               `json:"min_severity"`
-	Terms       []string          `json:"terms"`
-	Predicates  []model.Predicate `json:"predicates"`
-	TraceID     string            `json:"trace_id"`
-	Limit       int               `json:"limit"`
+	AfterID      int64             `json:"after_id"`
+	Q            string            `json:"q"`
+	Sources      []string          `json:"sources"`
+	MinSeverity  int               `json:"min_severity"`
+	Severities   []int             `json:"severities"`
+	Terms        []string          `json:"terms"`
+	ExcludeTerms []string          `json:"exclude_terms"`
+	Predicates   []model.Predicate `json:"predicates"`
+	TraceID      string            `json:"trace_id"`
+	Limit        int               `json:"limit"`
 }
 
 type apiLiveResponse struct {
@@ -99,13 +108,15 @@ type apiSourcesResponse struct {
 }
 
 type apiSavedView struct {
-	Name        string            `json:"name"`
-	Preset      string            `json:"preset"`
-	MinSeverity int               `json:"min_severity"`
-	TraceID     string            `json:"trace_id,omitempty"`
-	Sources     []string          `json:"sources"`
-	Terms       []string          `json:"terms"`
-	Predicates  []model.Predicate `json:"predicates,omitempty"`
+	Name         string            `json:"name"`
+	Preset       string            `json:"preset"`
+	MinSeverity  int               `json:"min_severity"`
+	Severities   []int             `json:"severities,omitempty"`
+	TraceID      string            `json:"trace_id,omitempty"`
+	Sources      []string          `json:"sources"`
+	Terms        []string          `json:"terms"`
+	ExcludeTerms []string          `json:"exclude_terms,omitempty"`
+	Predicates   []model.Predicate `json:"predicates,omitempty"`
 }
 
 type apiViewsResponse struct {
@@ -266,9 +277,10 @@ func (s *Server) writeAPIStoreError(w http.ResponseWriter, err error) {
 
 func (req apiQueryRequest) cursorOnly() bool {
 	return req.Cursor != "" &&
+		req.Q == "" &&
 		req.From == "" && req.To == "" && req.Preset == "" && req.View == "" &&
-		len(req.Sources) == 0 && req.MinSeverity == 0 &&
-		len(req.Terms) == 0 && len(req.Predicates) == 0 &&
+		len(req.Sources) == 0 && req.MinSeverity == 0 && len(req.Severities) == 0 &&
+		len(req.Terms) == 0 && len(req.ExcludeTerms) == 0 && len(req.Predicates) == 0 &&
 		req.TraceID == "" && req.Limit == 0
 }
 
@@ -297,7 +309,9 @@ func (s *Server) apiQueryPOST(w http.ResponseWriter, r *http.Request) {
 		preset := req.Preset
 		sources := req.Sources
 		minSev := req.MinSeverity
+		severities := req.Severities
 		terms := req.Terms
+		excludeTerms := req.ExcludeTerms
 		preds := req.Predicates
 		traceID := req.TraceID
 
@@ -324,8 +338,14 @@ func (s *Server) apiQueryPOST(w http.ResponseWriter, r *http.Request) {
 			if minSev == 0 {
 				minSev = found.MinSeverity
 			}
+			if len(severities) == 0 {
+				severities = append([]int(nil), found.Severities...)
+			}
 			if len(terms) == 0 {
 				terms = append([]string(nil), found.Terms...)
+			}
+			if len(excludeTerms) == 0 {
+				excludeTerms = append([]string(nil), found.ExcludeTerms...)
 			}
 			if len(preds) == 0 {
 				preds = append([]model.Predicate(nil), found.Predicates...)
@@ -366,16 +386,31 @@ func (s *Server) apiQueryPOST(w http.ResponseWriter, r *http.Request) {
 			limit = 200
 		}
 
+		normSevs, err := model.NormalizeSeverities(severities)
+		if err != nil {
+			s.writeAPIStoreError(w, err)
+			return
+		}
+
 		q = model.Query{
-			Sources:     sources,
-			From:        from,
-			To:          to,
-			MinSeverity: minSev,
-			TraceID:     traceID,
-			Terms:       terms,
-			Predicates:  preds,
-			Limit:       limit,
-			Cursor:      req.Cursor,
+			Sources:      sources,
+			From:         from,
+			To:           to,
+			MinSeverity:  minSev,
+			Severities:   normSevs,
+			TraceID:      traceID,
+			Terms:        terms,
+			ExcludeTerms: excludeTerms,
+			Predicates:   preds,
+			Limit:        limit,
+			Cursor:       req.Cursor,
+		}
+		if strings.TrimSpace(req.Q) != "" {
+			q, err = model.MergeQueryBar(q, req.Q)
+			if err != nil {
+				s.writeAPIStoreError(w, err)
+				return
+			}
 		}
 	}
 
@@ -442,29 +477,43 @@ func (s *Server) apiEventGET(w http.ResponseWriter, r *http.Request) {
 	writeAPIJSON(w, http.StatusOK, apiEventResponse{Event: rec})
 }
 
-func buildAPILiveFilter(sources []string, minSeverity int, terms []string, predicates []model.Predicate, traceID string) (sqlite.LiveFilter, error) {
+func buildAPILiveFilter(qExpr string, sources []string, minSeverity int, severities []int, terms, excludeTerms []string, predicates []model.Predicate, traceID string) (sqlite.LiveFilter, error) {
 	if minSeverity == 0 {
 		minSeverity = 1
 	}
+	normSevs, err := model.NormalizeSeverities(severities)
+	if err != nil {
+		return sqlite.LiveFilter{}, err
+	}
 	check := model.Query{
-		Sources:     sources,
-		From:        "2026-01-01T00:00:00Z",
-		To:          "2026-01-01T00:01:00Z",
-		MinSeverity: minSeverity,
-		TraceID:     traceID,
-		Terms:       terms,
-		Predicates:  predicates,
-		Limit:       1,
+		Sources:      sources,
+		From:         "2026-01-01T00:00:00Z",
+		To:           "2026-01-01T00:01:00Z",
+		MinSeverity:  minSeverity,
+		Severities:   normSevs,
+		TraceID:      traceID,
+		Terms:        terms,
+		ExcludeTerms: excludeTerms,
+		Predicates:   predicates,
+		Limit:        1,
+	}
+	if strings.TrimSpace(qExpr) != "" {
+		check, err = model.MergeQueryBar(check, qExpr)
+		if err != nil {
+			return sqlite.LiveFilter{}, err
+		}
 	}
 	if err := model.ValidateQuery(check); err != nil {
 		return sqlite.LiveFilter{}, err
 	}
 	return sqlite.LiveFilter{
-		Sources:     sources,
-		MinSeverity: minSeverity,
-		TraceID:     traceID,
-		Terms:       terms,
-		Predicates:  predicates,
+		Sources:      check.Sources,
+		MinSeverity:  check.MinSeverity,
+		Severities:   check.Severities,
+		TraceID:      check.TraceID,
+		Terms:        check.Terms,
+		ExcludeTerms: check.ExcludeTerms,
+		Predicates:   check.Predicates,
 	}, nil
 }
 
@@ -491,7 +540,7 @@ func (s *Server) apiLiveTailPOST(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	filter, err := buildAPILiveFilter(req.Sources, req.MinSeverity, req.Terms, req.Predicates, req.TraceID)
+	filter, err := buildAPILiveFilter(req.Q, req.Sources, req.MinSeverity, req.Severities, req.Terms, req.ExcludeTerms, req.Predicates, req.TraceID)
 	if err != nil {
 		s.writeAPIStoreError(w, err)
 		return
@@ -526,7 +575,7 @@ func (s *Server) apiLivePollPOST(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_query", "after_id must be >= 0")
 		return
 	}
-	filter, err := buildAPILiveFilter(req.Sources, req.MinSeverity, req.Terms, req.Predicates, req.TraceID)
+	filter, err := buildAPILiveFilter(req.Q, req.Sources, req.MinSeverity, req.Severities, req.Terms, req.ExcludeTerms, req.Predicates, req.TraceID)
 	if err != nil {
 		s.writeAPIStoreError(w, err)
 		return
@@ -590,13 +639,15 @@ func (s *Server) apiViewsGET(w http.ResponseWriter, r *http.Request) {
 			terms = []string{}
 		}
 		out = append(out, apiSavedView{
-			Name:        sv.Name,
-			Preset:      sv.Preset,
-			MinSeverity: sv.MinSeverity,
-			TraceID:     sv.TraceID,
-			Sources:     srcs,
-			Terms:       terms,
-			Predicates:  sv.Predicates,
+			Name:         sv.Name,
+			Preset:       sv.Preset,
+			MinSeverity:  sv.MinSeverity,
+			Severities:   sv.Severities,
+			TraceID:      sv.TraceID,
+			Sources:      srcs,
+			Terms:        terms,
+			ExcludeTerms: sv.ExcludeTerms,
+			Predicates:   sv.Predicates,
 		})
 	}
 	writeAPIJSON(w, http.StatusOK, apiViewsResponse{Views: out})

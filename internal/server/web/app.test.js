@@ -807,6 +807,36 @@ test('clearProtected scrubs all protected forms and live-filter inputs', () => {
   assert.strictEqual(liveFilter2.removed, true);
 });
 
+test('live start freezes exact_severity, exclude_term, and query bar into live-form', () => {
+  const env = liveEnv();
+  const sevCheck = env.doc.createElement('input');
+  sevCheck.name = 'exact_severity';
+  sevCheck.value = '17';
+  sevCheck.checked = true;
+  env.filters.appendChild(sevCheck);
+  const exTerm = env.doc.createElement('input');
+  exTerm.name = 'exclude_term';
+  exTerm.value = 'healthcheck';
+  env.filters.appendChild(exTerm);
+  const qb = env.doc.createElement('input');
+  qb.id = 'f-query-bar';
+  qb.name = 'q';
+  qb.value = 'http.status>=500 -healthcheck';
+  env.filters.appendChild(qb);
+  env.elements['f-query-bar'] = qb;
+
+  env.fire('click', env.elements['btn-live-start']);
+  const frozenSev = env.form.querySelectorAll('input[name=exact_severity]');
+  assert.strictEqual(frozenSev.length, 1);
+  assert.strictEqual(frozenSev[0].value, '17');
+  const frozenEx = env.form.querySelectorAll('input[name=exclude_term]');
+  assert.strictEqual(frozenEx.length, 1);
+  assert.strictEqual(frozenEx[0].value, 'healthcheck');
+  const frozenQ = env.form.querySelectorAll('input[name=q]');
+  assert.strictEqual(frozenQ.length, 1);
+  assert.strictEqual(frozenQ[0].value, 'http.status>=500 -healthcheck');
+});
+
 test('admin.js scrubs minted token value and csrf on pagehide and reloads on persisted pageshow', () => {
   const ADMIN_JS_PATH = 'internal/server/web/admin.js';
   const winListeners = {};
@@ -1253,6 +1283,27 @@ test('left sidebar filter changes auto-search, preserve focus, validate partial 
   const oobUnfocused = { detail: { target: fromInput, shouldSwap: true } };
   env.listeners['htmx:oobBeforeSwap'](oobUnfocused);
   assert.strictEqual(oobUnfocused.detail.shouldSwap, true);
+
+  // OOB swap of #f-query-bar and paired #f-q-hash is suppressed while #f-query-bar is focused,
+  // and allowed when focus is elsewhere (e.g. after sidebar edits).
+  const qbInput = { id: 'f-query-bar', name: 'q', value: 'level:ERROR' };
+  const qHashInput = { id: 'f-q-hash', name: 'q_hash', value: '0123456789abcdef' };
+  env.elements['f-query-bar'] = qbInput;
+  env.elements['f-q-hash'] = qHashInput;
+  doc.activeElement = qbInput;
+  const oobQbFocused = { detail: { target: qbInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobQbFocused);
+  assert.strictEqual(oobQbFocused.detail.shouldSwap, false);
+  const oobHashWhileQbFocused = { detail: { target: qHashInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobHashWhileQbFocused);
+  assert.strictEqual(oobHashWhileQbFocused.detail.shouldSwap, false);
+  doc.activeElement = traceInput;
+  const oobQbUnfocused = { detail: { target: qbInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobQbUnfocused);
+  assert.strictEqual(oobQbUnfocused.detail.shouldSwap, true);
+  const oobHashUnfocused = { detail: { target: qHashInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobHashUnfocused);
+  assert.strictEqual(oobHashUnfocused.detail.shouldSwap, true);
 
   // 5. Editing #f-from switches #time-select to custom and validates RFC3339 timestamps.
   fromInput.value = 'not-a-time';

@@ -362,14 +362,16 @@ func (e *Engine) evaluateSavedViewRule(ctx context.Context, disp sqlite.AlertRul
 	}
 
 	q := model.Query{
-		Sources:     append([]string(nil), sv.Sources...),
-		From:        from.Format(time.RFC3339Nano),
-		To:          to.Format(time.RFC3339Nano),
-		MinSeverity: minSev,
-		TraceID:     sv.TraceID,
-		Terms:       append([]string(nil), sv.Terms...),
-		Predicates:  append([]model.Predicate(nil), sv.Predicates...),
-		Limit:       limit,
+		Sources:      append([]string(nil), sv.Sources...),
+		From:         from.Format(time.RFC3339Nano),
+		To:           to.Format(time.RFC3339Nano),
+		MinSeverity:  minSev,
+		Severities:   append([]int(nil), sv.Severities...),
+		TraceID:      sv.TraceID,
+		Terms:        append([]string(nil), sv.Terms...),
+		ExcludeTerms: append([]string(nil), sv.ExcludeTerms...),
+		Predicates:   append([]model.Predicate(nil), sv.Predicates...),
+		Limit:        limit,
 	}
 
 	page, err := e.store.ReadPage(evalCtx, model.Scope{WorkspaceID: rule.WorkspaceID}, q)

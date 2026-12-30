@@ -894,6 +894,95 @@ func TestCooldownPersistsAcrossRestartAndDoesNotFloodOrClobberStatus(t *testing.
 	}
 }
 
+func TestSavedViewAlertHonorsExcludeTermsAndExactSeverities(t *testing.T) {
+	store := openEngineTestStore(t)
+	ctx := context.Background()
+
+	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// Saved view matches ONLY WARN band (13..16), excludes "healthcheck", and requires http.status >= 400.
+	if err := store.SaveView(ctx, "ws_demo_a", sqlite.SavedView{
+		Name:         "warn_non_health",
+		Preset:       "5m",
+		MinSeverity:  1,
+		Severities:   []int{13},
+		Sources:      []string{"src_demo_api"},
+		Terms:        []string{"payment"},
+		ExcludeTerms: []string{"healthcheck"},
+		Predicates: []model.Predicate{
+			{Path: []string{"http", "status"}, Op: "gte", Type: "integer", Value: json.RawMessage(`400`)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateAlertRule(ctx, "ws_demo_a", sqlite.CreateAlertRuleInput{
+		Name:            "warn_threshold",
+		Kind:            sqlite.AlertKindSavedViewThreshold,
+		Enabled:         true,
+		ViewName:        "warn_non_health",
+		Threshold:       1,
+		WindowMinutes:   5,
+		CooldownSeconds: 300,
+		WebhookURL:      srv.URL + "/warn",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ingest := func(batchID, eventID string, sev int, sevText, msg, attrs string) {
+		t.Helper()
+		raw, err := json.Marshal(model.Batch{
+			Version: model.NativeVersion,
+			BatchID: batchID,
+			Events: []model.Event{{
+				EventID:        eventID,
+				EventTime:      now.Format(time.RFC3339Nano),
+				SeverityNumber: sev,
+				SeverityText:   sevText,
+				Message:        msg,
+				Attributes:     json.RawMessage(attrs),
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := model.ValidateNative(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.CommitNative(ctx, model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_demo_api"}, b, len(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	eng := NewEngine(store, Config{AllowLoopbackHTTP: true, EvalInterval: time.Hour})
+	defer eng.Close()
+
+	// ERROR (17) is outside exact WARN band (13..16), and WARN with "healthcheck" is excluded.
+	ingest("80000000-0000-4000-8000-000000000001", "80000000-0000-4000-8000-000000000011", 17, "ERROR", "payment timeout", `{"http":{"status":503}}`)
+	ingest("80000000-0000-4000-8000-000000000002", "80000000-0000-4000-8000-000000000012", 13, "WARN", "payment healthcheck slow", `{"http":{"status":429}}`)
+	now = now.Add(5 * time.Second)
+	eng.EvaluateSavedViewsOnce(ctx)
+	if hits.Load() != 0 {
+		t.Fatalf("alert must not fire for out-of-band ERROR or excluded healthcheck WARN, got %d hits", hits.Load())
+	}
+
+	// Matching WARN event without "healthcheck" and status >= 400 fires the alert.
+	ingest("80000000-0000-4000-8000-000000000003", "80000000-0000-4000-8000-000000000013", 13, "WARN", "payment upstream slow", `{"http":{"status":429}}`)
+	now = now.Add(5 * time.Second)
+	eng.EvaluateSavedViewsOnce(ctx)
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 webhook hit for matching WARN event, got %d", hits.Load())
+	}
+}
+
 func TestMaskWebhookURL(t *testing.T) {
 	cases := []struct {
 		in   string

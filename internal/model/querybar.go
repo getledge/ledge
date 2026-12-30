@@ -95,9 +95,28 @@ func MergeQueryBar(base Query, raw string) (Query, error) {
 	}
 
 	if len(parsed.Severities) > 0 {
+		seen := make(map[int]struct{}, len(base.Severities)+len(parsed.Severities))
 		combined := make([]int, 0, len(base.Severities)+len(parsed.Severities))
-		combined = append(combined, base.Severities...)
-		combined = append(combined, parsed.Severities...)
+		for _, s := range base.Severities {
+			if s < 1 || s > 24 {
+				return Query{}, ErrValidation
+			}
+			if _, ok := seen[s]; ok {
+				continue
+			}
+			seen[s] = struct{}{}
+			combined = append(combined, s)
+		}
+		for _, s := range parsed.Severities {
+			if s < 1 || s > 24 {
+				return Query{}, ErrValidation
+			}
+			if _, ok := seen[s]; ok {
+				continue
+			}
+			seen[s] = struct{}{}
+			combined = append(combined, s)
+		}
 		sevs, err := NormalizeSeverities(combined)
 		if err != nil {
 			return Query{}, err
@@ -623,8 +642,14 @@ func formatQueryBarPredicate(p Predicate) string {
 	switch p.Type {
 	case "null":
 		return path + opSym + "null"
-	case "boolean", "integer", "real":
+	case "boolean", "integer":
 		return path + opSym + strings.TrimSpace(string(p.Value))
+	case "real":
+		v := strings.TrimSpace(string(p.Value))
+		if !strings.ContainsAny(v, ".eE") {
+			v += ".0"
+		}
+		return path + opSym + v
 	case "string":
 		var s string
 		if err := json.Unmarshal(p.Value, &s); err != nil {

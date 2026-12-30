@@ -172,6 +172,8 @@
 {{if .SyncFilters}}
 {{template "filters-form-oob" .}}
 {{else}}
+<input type="text" id="f-query-bar" class="mono-input query-bar-input" name="q" hx-swap-oob="true" value="{{.QueryBar}}" maxlength="1024" autocomplete="off" placeholder='level:ERROR http.status>=500 -health "timeout"'>
+<input type="hidden" id="f-q-hash" name="q_hash" hx-swap-oob="true" value="{{.QueryBarHash}}">
 <input type="text" id="f-from" class="mono-input" name="from" hx-swap-oob="true" value="{{.Query.From}}">
 <input type="text" id="f-to" class="mono-input" name="to" hx-swap-oob="true" value="{{.Query.To}}">
 <input type="text" class="mono-input" id="f-trace-id" name="trace_id" hx-swap-oob="true" value="{{.Query.TraceID}}" maxlength="128" autocomplete="off" placeholder="32-hex trace id">

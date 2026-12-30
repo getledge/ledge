@@ -319,3 +319,102 @@ func TestWebUIQueryBarExcludeButtonExactSeverityAndCLICommand(t *testing.T) {
 		t.Fatalf("open_view: code=%d body=%s", code, openBody)
 	}
 }
+
+func TestWebUISidebarEditOOBSyncsQueryBarAndHash(t *testing.T) {
+	store, ts, readTok, _, _ := newTestApp(t)
+	origin := "http://" + ts.Listener.Addr().String()
+	now := time.Date(2026, 8, 2, 12, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+	seedServerQueryOpFixtures(t, store, now)
+
+	client, csrf := login(t, ts, readTok)
+
+	// Step 1: Submit initial Query Bar search -> sets q and q_hash.
+	initialQ := `source:src_demo_api level:ERROR http.status>=500`
+	qVals := url.Values{
+		"csrf":       {csrf},
+		"preset":     {"15m"},
+		"severity":   {"1"},
+		"q":          {initialQ},
+		"intent":     {"search"},
+		"generation": {"2"},
+		"sequence":   {"2"},
+	}
+	code, _, body1 := postForm(t, client, origin, "/investigate/search", qVals, true)
+	if code != http.StatusOK {
+		t.Fatalf("step 1 search: code=%d body=%s", code, body1)
+	}
+	// Extract synced q and q_hash from OOB #filters.
+	qHash1 := queryBarHash(initialQ)
+	if !strings.Contains(string(body1), `id="f-q-hash" name="q_hash" value="`+qHash1+`"`) {
+		t.Fatalf("step 1 missing synced f-q-hash %q in:\n%s", qHash1, body1)
+	}
+
+	// Step 2: Sidebar edit (adds exclude_term="healthcheck") via htmx auto_search while leaving q/q_hash untouched.
+	// v.SyncFilters is false, so results.html must OOB-swap #f-query-bar and #f-q-hash with the updated query.
+	sideVals := url.Values{
+		"csrf":           {csrf},
+		"preset":         {"15m"},
+		"source":         {"src_demo_api"},
+		"severity":       {"1"},
+		"exact_severity": {"17"},
+		"exclude_term":   {"healthcheck"},
+		"path":           {"http.status"},
+		"op":             {"gte"},
+		"ptype":          {"integer"},
+		"pval":           {"500"},
+		"q":              {initialQ},
+		"q_hash":         {qHash1},
+		"intent":         {"auto_search"},
+		"generation":     {"3"},
+		"sequence":       {"3"},
+	}
+	code, hdr, body2 := postForm(t, client, origin, "/investigate/search", sideVals, true)
+	if code != http.StatusOK || hdr.Get("X-Fragment-Kind") != "results" {
+		t.Fatalf("step 2 sidebar auto_search: code=%d kind=%q body=%s", code, hdr.Get("X-Fragment-Kind"), body2)
+	}
+	res2 := string(body2)
+	wantSyncedQ := `source:src_demo_api level:ERROR -healthcheck http.status>=500`
+	wantSyncedHash := queryBarHash(wantSyncedQ)
+	for _, want := range []string{
+		`<input type="text" id="f-query-bar" class="mono-input query-bar-input" name="q" hx-swap-oob="true" value="source:src_demo_api level:ERROR -healthcheck http.status&gt;=500"`,
+		`<input type="hidden" id="f-q-hash" name="q_hash" hx-swap-oob="true" value="` + wantSyncedHash + `"`,
+		"payment timeout upstream",
+	} {
+		if !strings.Contains(res2, want) {
+			t.Fatalf("step 2 OOB response missing %q in:\n%s", want, res2)
+		}
+	}
+	if strings.Contains(res2, "payment timeout healthcheck") {
+		t.Fatalf("step 2 leaked excluded row")
+	}
+
+	// Step 3: Subsequent edit to #f-query-bar (e.g., narrowing status>=503) starting from the OOB-synced q
+	// preserves the sidebar's -healthcheck exclusion!
+	editedQ := `source:src_demo_api level:ERROR -healthcheck http.status>=503`
+	step3Vals := url.Values{
+		"csrf":           {csrf},
+		"preset":         {"15m"},
+		"source":         {"src_demo_api"},
+		"severity":       {"1"},
+		"exact_severity": {"17"},
+		"exclude_term":   {"healthcheck"},
+		"path":           {"http.status"},
+		"op":             {"gte"},
+		"ptype":          {"integer"},
+		"pval":           {"500"},
+		"q":              {editedQ},
+		"q_hash":         {wantSyncedHash},
+		"intent":         {"search"},
+		"generation":     {"4"},
+		"sequence":       {"4"},
+	}
+	code, _, body3 := postForm(t, client, origin, "/investigate/search", step3Vals, true)
+	if code != http.StatusOK {
+		t.Fatalf("step 3 query bar edit: code=%d body=%s", code, body3)
+	}
+	res3 := string(body3)
+	if !strings.Contains(res3, `name="exclude_term" value="healthcheck"`) || !strings.Contains(res3, `name="pval" value="503"`) {
+		t.Fatalf("step 3 did not preserve sidebar exclude_term + updated predicate:\n%s", res3)
+	}
+}

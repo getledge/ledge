@@ -289,3 +289,75 @@ func TestParseQueryBarFailClosedCases(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatQueryBarWholeNumberRealsRoundTrip(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		wantFmt   string
+		wantValue string
+	}{
+		{"positive whole real", `latency>=500.0`, `latency>=500.0`, `500`},
+		{"zero real", `latency=0.0`, `latency=0.0`, `0`},
+		{"negative whole real", `delta>=-10.0`, `delta>=-10.0`, `-10`},
+		{"fractional real", `latency>12.5`, `latency>12.5`, `12.5`},
+		{"scientific real", `latency<1e-05`, `latency<1e-05`, `1e-05`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			q := baseValidQuery()
+			q.Sources = nil
+			merged, err := MergeQueryBar(q, tc.raw)
+			if err != nil {
+				t.Fatalf("MergeQueryBar(%q): %v", tc.raw, err)
+			}
+			if len(merged.Predicates) != 1 || merged.Predicates[0].Type != "real" {
+				t.Fatalf("expected real predicate, got %+v", merged.Predicates)
+			}
+			formatted := FormatQueryBar(merged)
+			if formatted != tc.wantFmt {
+				t.Fatalf("FormatQueryBar = %q want %q", formatted, tc.wantFmt)
+			}
+			rt, err := ParseQueryBar(formatted)
+			if err != nil {
+				t.Fatalf("round-trip ParseQueryBar(%q): %v", formatted, err)
+			}
+			if len(rt.Predicates) != 1 || rt.Predicates[0].Type != "real" || string(rt.Predicates[0].Value) != tc.wantValue {
+				t.Fatalf("round-trip pred = %+v, want Type=real Value=%s", rt.Predicates, tc.wantValue)
+			}
+		})
+	}
+}
+
+func TestMergeQueryBarOverlappingSeveritiesDedupBeforeMax(t *testing.T) {
+	base := baseValidQuery()
+	base.Severities = []int{9, 13, 17, 21}
+
+	// Raw concatenation length is 4 + 3 = 7 (> MaxSeverities=6), but unique union has size 4.
+	merged, err := MergeQueryBar(base, `level:WARN,ERROR,FATAL`)
+	if err != nil {
+		t.Fatalf("MergeQueryBar overlapping severities failed: %v", err)
+	}
+	want := []int{9, 13, 17, 21}
+	if !reflect.DeepEqual(merged.Severities, want) {
+		t.Fatalf("Severities = %v want %v", merged.Severities, want)
+	}
+
+	// Unique union of 6 severities succeeds.
+	base6 := baseValidQuery()
+	base6.Severities = []int{1, 5, 9, 13}
+	merged6, err := MergeQueryBar(base6, `level:WARN,ERROR,FATAL`)
+	if err != nil {
+		t.Fatalf("MergeQueryBar 6 unique severities failed: %v", err)
+	}
+	if !reflect.DeepEqual(merged6.Severities, []int{1, 5, 9, 13, 17, 21}) {
+		t.Fatalf("Severities = %v", merged6.Severities)
+	}
+
+	// Unique union exceeding 6 distinct values must still fail closed with ErrValidation.
+	baseOver := baseValidQuery()
+	baseOver.Severities = []int{1, 2, 5, 9, 13}
+	if _, err := MergeQueryBar(baseOver, `level:ERROR,FATAL`); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for 7 distinct severities, got %v", err)
+	}
+}

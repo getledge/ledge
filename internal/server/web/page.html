@@ -80,7 +80,7 @@
 <div class="field-group query-bar-group">
 <label class="side-label" for="f-query-bar">Query bar</label>
 <input type="text" id="f-query-bar" class="mono-input query-bar-input" name="q" value="{{.QueryBar}}" maxlength="1024" autocomplete="off" placeholder='level:ERROR http.status>=500 -health "timeout"'>
-<input type="hidden" name="q_hash" value="{{.QueryBarHash}}">
+<input type="hidden" id="f-q-hash" name="q_hash" value="{{.QueryBarHash}}">
 </div>
 <div class="field-group">
 <label class="side-label" for="source-select">Sources</label>

@@ -517,8 +517,13 @@ if(u.origin!==location.origin){e.preventDefault();return;}
 
 htmx.on("htmx:oobBeforeSwap",function(e){
 var t=e&&e.detail&&e.detail.target;
-if(t&&doc.activeElement===t&&(t.id==="f-from"||t.id==="f-to"||t.id==="f-trace-id")){
+if(t&&doc.activeElement===t&&(t.id==="f-from"||t.id==="f-to"||t.id==="f-trace-id"||t.id==="f-query-bar")){
 e.detail.shouldSwap=false;
+return;
+}
+if(t&&t.id==="f-q-hash"){
+var qb=doc.getElementById("f-query-bar");
+if(qb&&doc.activeElement===qb)e.detail.shouldSwap=false;
 }
 });
 

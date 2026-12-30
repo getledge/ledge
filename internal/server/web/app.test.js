@@ -1284,6 +1284,27 @@ test('left sidebar filter changes auto-search, preserve focus, validate partial 
   env.listeners['htmx:oobBeforeSwap'](oobUnfocused);
   assert.strictEqual(oobUnfocused.detail.shouldSwap, true);
 
+  // OOB swap of #f-query-bar and paired #f-q-hash is suppressed while #f-query-bar is focused,
+  // and allowed when focus is elsewhere (e.g. after sidebar edits).
+  const qbInput = { id: 'f-query-bar', name: 'q', value: 'level:ERROR' };
+  const qHashInput = { id: 'f-q-hash', name: 'q_hash', value: '0123456789abcdef' };
+  env.elements['f-query-bar'] = qbInput;
+  env.elements['f-q-hash'] = qHashInput;
+  doc.activeElement = qbInput;
+  const oobQbFocused = { detail: { target: qbInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobQbFocused);
+  assert.strictEqual(oobQbFocused.detail.shouldSwap, false);
+  const oobHashWhileQbFocused = { detail: { target: qHashInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobHashWhileQbFocused);
+  assert.strictEqual(oobHashWhileQbFocused.detail.shouldSwap, false);
+  doc.activeElement = traceInput;
+  const oobQbUnfocused = { detail: { target: qbInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobQbUnfocused);
+  assert.strictEqual(oobQbUnfocused.detail.shouldSwap, true);
+  const oobHashUnfocused = { detail: { target: qHashInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobHashUnfocused);
+  assert.strictEqual(oobHashUnfocused.detail.shouldSwap, true);
+
   // 5. Editing #f-from switches #time-select to custom and validates RFC3339 timestamps.
   fromInput.value = 'not-a-time';
   dispatch('input', fromInput);

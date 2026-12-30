@@ -522,3 +522,44 @@ func TestIntegrationRetryIdempotencyAnd401ImmediateStop(t *testing.T) {
 		t.Fatalf("expected unauthorized diagnostic on stderr, got: %s", errBuf.String())
 	}
 }
+
+func TestIntegrationJournalctlCleanExitAfterStdoutEOF(t *testing.T) {
+	env := startTestLedge(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	dir := t.TempDir()
+	cursorFile := filepath.Join(dir, "demo.cursor")
+	feedFile := filepath.Join(dir, "journalctl.feed")
+
+	entry := fmt.Sprintf(`{"__CURSOR":%q,"__REALTIME_TIMESTAMP":"%d","PRIORITY":"6","_SYSTEMD_UNIT":"demo.service","_PID":"4242","MESSAGE":%q}`,
+		"s=1;i=99",
+		now.UnixMicro(),
+		`{"level":"INFO","msg":"eof before exit"}`,
+	)
+	if err := os.WriteFile(feedFile, []byte(entry+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Explicitly close stdout before exiting 0 to deterministically exercise the
+	// EOF-before-Wait window (regression test for premature cancelCmd before cmd.Wait).
+	fakeBin := filepath.Join(dir, "fake-journalctl-eof")
+	script := fmt.Sprintf("#!/bin/sh\ncat %q\nexec 1>&-\nsleep 0.05\nexit 0\n", feedFile)
+	if err := os.WriteFile(fakeBin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	code := runWithJournalctl(context.Background(), []string{
+		"--url", env.ts.URL,
+		"--token-file", env.tokenFile,
+		"--unit", "demo.service",
+		"--cursor-file", cursorFile,
+		"--flush-interval", "50ms",
+	}, strings.NewReader(""), &out, &errBuf, fakeBin)
+	if code != cli.ExitOK {
+		t.Fatalf("code=%d want 0 (stderr=%s)", code, errBuf.String())
+	}
+	gotCursor, err := ReadCursor(cursorFile)
+	if err != nil || gotCursor != "s=1;i=99" {
+		t.Fatalf("cursor = (%q, %v), want s=1;i=99", gotCursor, err)
+	}
+}

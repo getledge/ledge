@@ -240,4 +240,46 @@ func TestMainCLISubcommandDispatch(t *testing.T) {
 			t.Fatalf("ship stdin code=%d want 0 (stderr=%s)", code, errBuf.String())
 		}
 	})
+
+	t.Run("mcp-stdin-e2e", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		in := strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"dispatch","version":"1.0"}}}`,
+			`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ledge_query_logs","arguments":{"preset":"15m","limit":10}}}`,
+		}, "\n") + "\n"
+		handled, code := dispatchSubcommandWithStdin(
+			ctx,
+			[]string{"mcp", "--url", ts.URL, "--token-file", tokFile},
+			strings.NewReader(in),
+			&out,
+			&errBuf,
+		)
+		if !handled {
+			t.Fatal("expected mcp subcommand to be handled")
+		}
+		if code != cli.ExitOK {
+			t.Fatalf("mcp code=%d want 0 (stderr=%s)", code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), `"ledge-mcp"`) || !strings.Contains(out.String(), "dispatch test error") {
+			t.Fatalf("unexpected mcp stdout:\n%s", out.String())
+		}
+		if strings.Contains(out.String(), readTok) || strings.Contains(errBuf.String(), readTok) {
+			t.Fatal("mcp output leaked read token")
+		}
+	})
+
+	t.Run("mcp-reject-plaintext-token", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		handled, code := dispatchSubcommandWithStdin(
+			ctx,
+			[]string{"mcp", "--url", ts.URL, "--token", "bad"},
+			strings.NewReader(""),
+			&out,
+			&errBuf,
+		)
+		if !handled || code != cli.ExitUsage {
+			t.Fatalf("handled=%v code=%d want true/%d", handled, code, cli.ExitUsage)
+		}
+	})
 }

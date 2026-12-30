@@ -58,6 +58,32 @@ func (c *Client) Context(ctx context.Context, ingestID string, before, after int
 	return resp, nil
 }
 
+// ContextPOST fetches chronological surrounding logs around ingestID via
+// POST /api/v1/events/{id}/context, clamping before and after to 0..25.
+func (c *Client) ContextPOST(ctx context.Context, ingestID string, before, after int) (ContextResponse, error) {
+	if err := ValidateIngestID(ingestID); err != nil {
+		return ContextResponse{}, err
+	}
+	if before < 0 {
+		before = 0
+	} else if before > maxContextCount {
+		before = maxContextCount
+	}
+	if after < 0 {
+		after = 0
+	} else if after > maxContextCount {
+		after = maxContextCount
+	}
+
+	path := "/api/v1/events/" + ingestID + "/context"
+	var resp ContextResponse
+	b, a := before, after
+	if err := c.doJSON(ctx, http.MethodPost, path, ContextRequest{Before: &b, After: &a}, &resp); err != nil {
+		return ContextResponse{}, err
+	}
+	return resp, nil
+}
+
 func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("context", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

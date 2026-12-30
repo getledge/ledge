@@ -110,8 +110,15 @@ func (c commonFlags) buildClient() (*Client, string, error) {
 	return client, tok, nil
 }
 
-// Run executes a headless Ledge CLI subcommand and returns a deterministic exit code.
+// Run executes a headless Ledge CLI subcommand using os.Stdin and returns a
+// deterministic exit code.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return RunWithStdin(ctx, args, os.Stdin, stdout, stderr)
+}
+
+// RunWithStdin executes a headless Ledge CLI subcommand with an explicit stdin
+// reader (used by `ledge mcp` and tests) and returns a deterministic exit code.
+func RunWithStdin(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if stdout == nil {
 		stdout = io.Discard
 	}
@@ -139,6 +146,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runDiagnostics(ctx, args[1:], stdout, stderr)
 	case "errors":
 		return runErrors(ctx, args[1:], stdout, stderr)
+	case "mcp":
+		return runMCP(ctx, args[1:], stdin, stdout, stderr)
 	case "-h", "--help", "help":
 		printRootUsage(stdout)
 		return ExitOK
@@ -151,7 +160,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func printRootUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: ledge <subcommand> [flags]")
-	fmt.Fprintln(w, "Headless subcommands:   query, tail, detail, context, sources, views, diagnostics, errors")
+	fmt.Fprintln(w, "Headless subcommands:   query, tail, detail, context, sources, views, diagnostics, errors, mcp")
 	fmt.Fprintln(w, "Shipping subcommand:    ship")
 	fmt.Fprintln(w, "Server/ops subcommands: serve, backup, restore, setup-owner, version")
 }

@@ -14,6 +14,7 @@ It is built for small-to-medium single-node deployments that want fast full-text
 
 - **Log Investigation UI (`/investigate`)**: Dense log table with FTS5 phrase search, typed attribute predicates (`eq`, `neq`, `exists`, `missing`), 24-bucket severity volume histogram, surrounding-log context, bounded exports, saved views, keyboard navigation, and live polling (`Live`).
 - **Error Tracking & Triage (`/errors`)**: Automatic deterministic error grouping inside the ingest transaction (`ERROR`/`FATAL` events or `exception.*` / `error.*` attributes), volatile token normalization (`<TS>`, `<UUID>`, `<IP>`, `<HEX>`, `<NUM>`), stack-trace inspection, `open` / `resolved` / `ignored` triage, automatic regression reopening (`resolved -> open`), and one-click navigation to correlated logs.
+- **Error & Saved-View Webhook Alerts (`/alerts`)**: Non-blocking post-commit webhooks for new/regressed error issues and scheduled saved-view threshold/absence rules with `json`/`slack`/`discord` payloads, write-only HMAC-SHA256 signing, per-key cooldowns, and strict SSRF protection ([docs/ALERTS.md](docs/ALERTS.md)).
 - **End-to-End Trace Correlation**: Indexes W3C `trace_id` and `span_id` across ingest, search, error issues, CLI, and UI.
 - **Three Ways to Ingest Logs**:
   - **Vendor-neutral shipper (`ledge ship`)**: Tails `systemd-journald` units (`--unit`) or `--stdin` using the lightweight v1 JSON log contract below (with plain-text fallback), atomic `__CURSOR` checkpointing, redaction, and idempotent retries — zero dependencies added to your application.
@@ -185,6 +186,7 @@ ledge errors list --status open
 - [Built-in Read-Only MCP Server (`ledge mcp`)](docs/MCP.md)
 - [Headless JSON Read API (`v1`)](docs/API.md)
 - [Error Tracking & Issue Grouping](docs/ERRORS.md)
+- [Webhook Alerts (Error & Saved-View)](docs/ALERTS.md)
 - [Scoped OpenTelemetry Go logs guide](docs/OTLP.md) (`examples/otlpservice`)
 
 ### Security & Operations

@@ -25,8 +25,9 @@ const (
 var errKilled = errors.New("killed")
 
 type nativeResult struct {
-	Body    []byte
-	Deduped bool
+	Body        []byte
+	Deduped     bool
+	transitions []ErrorTransition
 }
 
 // CommitNative admits one native batch onto the single writer and commits it
@@ -59,7 +60,9 @@ func (s *Store) CommitNativeWithToken(ctx context.Context, scope model.Scope, to
 	}
 	if !out.Deduped {
 		s.noteWriteCommit()
+		s.emitErrorTransitions(out.transitions)
 	}
+	out.transitions = nil
 	return out, nil
 }
 
@@ -180,6 +183,7 @@ func (s *Store) commitNativeOnce(ctx context.Context, scope model.Scope, tokenHa
 
 	received := now.UnixMicro()
 	var first, last int64
+	var transitions []ErrorTransition
 	for i := range b.Events {
 		e := &b.Events[i]
 		res, err := tx.ExecContext(ctx,
@@ -196,8 +200,12 @@ func (s *Store) commitNativeOnce(ctx context.Context, scope model.Scope, tokenHa
 		if err != nil {
 			return nativeResult{}, err
 		}
-		if err := maybeTrackEventErrorTx(ctx, tx, scope, id, received, e); err != nil {
+		tr, err := maybeTrackEventErrorTx(ctx, tx, scope, id, received, e)
+		if err != nil {
 			return nativeResult{}, err
+		}
+		if tr != nil {
+			transitions = append(transitions, *tr)
 		}
 		if i == 0 {
 			first = id
@@ -241,7 +249,7 @@ func (s *Store) commitNativeOnce(ctx context.Context, scope model.Scope, tokenHa
 		_ = s.writer.Close()
 		return nativeResult{}, errKilled
 	}
-	return nativeResult{Body: body}, nil
+	return nativeResult{Body: body, transitions: transitions}, nil
 }
 
 func (s *Store) lookupReceipt(ctx context.Context, scope model.Scope, batchID, hashHex string, now time.Time) ([]byte, bool) {

@@ -29,12 +29,14 @@ func (s *Server) semFor(r *http.Request) chan struct{} {
 		return s.semPublic
 	case "/investigate", "/investigate/search", "/investigate/detail", "/investigate/context", "/investigate/export", "/investigate/live",
 		"/errors", "/errors/open", "/errors/resolved", "/errors/ignored", "/errors/all", "/errors/list", "/errors/detail", "/errors/status",
+		"/alerts", "/alerts/create", "/alerts/toggle", "/alerts/delete", "/alerts/test",
 		"/admin/sources", "/admin/api-tokens/create", "/admin/api-tokens/revoke", "/admin/diagnostics", "/security", "/security/passkeys/remove", "/logout",
 		"/api/v1/query", "/api/v1/live/tail", "/api/v1/live/poll", "/api/v1/sources", "/api/v1/views", "/api/v1/diagnostics",
-		"/api/v1/errors", "/api/v1/errors/query":
+		"/api/v1/errors", "/api/v1/errors/query",
+		"/api/v1/alerts", "/api/v1/alerts/deliveries":
 		return s.semUI
 	default:
-		if strings.HasPrefix(r.URL.Path, "/api/v1/events/") || strings.HasPrefix(r.URL.Path, "/api/v1/errors/") {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/events/") || strings.HasPrefix(r.URL.Path, "/api/v1/errors/") || strings.HasPrefix(r.URL.Path, "/api/v1/alerts/") {
 			return s.semUI
 		}
 		return s.semPublic
@@ -72,7 +74,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			w.Header().Set("Retry-After", "5")
-			if strings.HasPrefix(r.URL.Path, "/investigate") || strings.HasPrefix(r.URL.Path, "/errors") {
+			if strings.HasPrefix(r.URL.Path, "/investigate") || strings.HasPrefix(r.URL.Path, "/errors") || strings.HasPrefix(r.URL.Path, "/alerts") {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				w.Write([]byte(busyPage))
@@ -164,6 +166,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.errorsDetailPOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/errors/status":
 		s.errorsStatusPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/alerts":
+		s.alertsGET(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/alerts/create":
+		s.alertsCreatePOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/alerts/toggle":
+		s.alertsTogglePOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/alerts/delete":
+		s.alertsDeletePOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/alerts/test":
+		s.alertsTestPOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/skeleton/batches" && s.hasLocal:
 		s.ingest(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/batches":
@@ -192,6 +204,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.apiErrorDetailGET(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/errors/") && strings.HasSuffix(r.URL.Path, "/status"):
 		s.apiErrorStatusPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/alerts":
+		s.apiAlertsListGET(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/alerts/deliveries":
+		s.apiAlertDeliveriesGET(w, r)
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/alerts/") && strings.HasSuffix(r.URL.Path, "/test"):
+		s.apiAlertTestPOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/logs":
 		s.otlpIngest(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/favicon.ico":

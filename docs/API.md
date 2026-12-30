@@ -20,10 +20,12 @@ Authorization: Bearer <API_READ_TOKEN>
   - `read`: workspace-scoped read access to `/api/v1/query`,
     `/api/v1/events/{id}`, `/api/v1/events/{id}/context`, `/api/v1/live/tail`,
     `/api/v1/live/poll`, `/api/v1/sources`, `/api/v1/views`, `/api/v1/errors`,
-    `/api/v1/errors/query`, and `/api/v1/errors/{id}`. Denied `403 forbidden`
-    on `/api/v1/diagnostics` and `/api/v1/errors/{id}/status`.
-  - `operator_read`: all `read` endpoints plus `GET /api/v1/diagnostics` and
-    `POST /api/v1/errors/{id}/status`.
+    `/api/v1/errors/query`, `/api/v1/errors/{id}`, `/api/v1/alerts`, and
+    `/api/v1/alerts/deliveries`. Denied `403 forbidden` on
+    `/api/v1/diagnostics`, `/api/v1/errors/{id}/status`, and
+    `/api/v1/alerts/{id}/test`.
+  - `operator_read`: all `read` endpoints plus `GET /api/v1/diagnostics`,
+    `POST /api/v1/errors/{id}/status`, and `POST /api/v1/alerts/{id}/test`.
 - **Local loopback convenience**: When running in local loopback HTTP mode
   with `read.token`, the server also accepts `read.token` as `ws_demo_a` with
   `operator_read` scope. Loopback tokens are forbidden in remote TLS+OIDC mode.
@@ -344,3 +346,13 @@ See [docs/ERRORS.md](ERRORS.md) for full schemas, fingerprinting rules, and exam
 - `POST /api/v1/errors/query` (`read`, `operator_read`): filter by `{"status":"open|resolved|ignored|all","source_id":"...","limit":50}`.
 - `GET /api/v1/errors/{id}` (`read`, `operator_read`): fetch issue detail, latest retained `sample_event`, and `stacktrace`.
 - `POST /api/v1/errors/{id}/status` (`operator_read` only; `read` receives `403 forbidden`): update status with `{"status":"open|resolved|ignored"}`.
+
+---
+
+### Webhook Alert Endpoints (`/api/v1/alerts*`)
+
+See [docs/ALERTS.md](ALERTS.md) for rule schemas, SSRF/HMAC signing details, and payload formats:
+
+- `GET /api/v1/alerts` (`read`, `operator_read`): list workspace alert rules (`{"rules":[...]}`; `signing_secret` is write-only and never returned, only `has_signing_secret`).
+- `GET /api/v1/alerts/deliveries` (`read`, `operator_read`): list recent workspace alert deliveries (`{"deliveries":[...]}`).
+- `POST /api/v1/alerts/{id}/test` (`operator_read` only; `read` receives `403 forbidden`): send a synthetic test webhook for one rule (`{"delivery":{...}}`).

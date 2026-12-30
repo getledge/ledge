@@ -61,6 +61,7 @@ type BackupSentinels struct {
 	Sources     int64 `json:"sources"`
 	Memberships int64 `json:"memberships"`
 	ErrorIssues int64 `json:"error_issues,omitempty"`
+	AlertRules  int64 `json:"alert_rules,omitempty"`
 }
 
 // BackupManifest describes one verified encrypted SQLite online snapshot.
@@ -625,6 +626,15 @@ func querySentinels(ctx context.Context, db *sql.DB) (BackupSentinels, error) {
 			return s, err
 		}
 	}
+	var hasAlertRules int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='alert_rules'`).Scan(&hasAlertRules); err != nil {
+		return s, err
+	}
+	if hasAlertRules == 1 {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM alert_rules`).Scan(&s.AlertRules); err != nil {
+			return s, err
+		}
+	}
 	return s, nil
 }
 
@@ -778,6 +788,9 @@ func RestoreFromBackup(ctx context.Context, cfg RestoreConfig) (RestoreReport, e
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_issues`).Scan(&gotSentinels.ErrorIssues); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM alert_rules`).Scan(&gotSentinels.AlertRules); err != nil {
 			return err
 		}
 		if schemaVer != man.SchemaVersion || gotSentinels != man.Sentinels || gotSentinels.Watermark != man.Watermark {

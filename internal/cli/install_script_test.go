@@ -192,6 +192,9 @@ func TestInstallCLIScriptEndToEnd(t *testing.T) {
 		if strings.Count(string(rcBytes2), "# >>> ledge cli >>>") != 1 {
 			t.Fatalf("expected idempotent .bashrc block after re-run:\n%s", string(rcBytes2))
 		}
+		if !strings.Contains(string(rcBytes2), `export PATH="`+binDir+`:$PATH"`) {
+			t.Fatalf("expected PATH export to be preserved after --configure-only re-run:\n%s", string(rcBytes2))
+		}
 	})
 
 	t.Run("non-interactive-env-vars-only", func(t *testing.T) {
@@ -287,6 +290,20 @@ func TestInstallCLIScriptEndToEnd(t *testing.T) {
 		}
 		if cfg.URL != env.tlsSrv.URL || cfg.Timeout != "14s" || cfg.CACert != env.caCertPath {
 			t.Fatalf("unexpected TUI config: %+v", cfg)
+		}
+	})
+
+	t.Run("interactive-tui-eof-exits-cleanly", func(t *testing.T) {
+		homeDir := t.TempDir()
+		cmd := exec.Command("bash", scriptPath, "--interactive", "--binary", prebuiltBin)
+		cmd.Env = append(filteredBaseEnv(homeDir), "LEDGE_FORCE_TUI_STDIN=1")
+		cmd.Stdin = strings.NewReader("")
+		outBytes, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected non-zero exit on TUI EOF, got exit 0:\n%s", string(outBytes))
+		}
+		if !strings.Contains(string(outBytes), "Input closed (EOF)") {
+			t.Fatalf("expected EOF cancellation message, got:\n%s", string(outBytes))
 		}
 	})
 

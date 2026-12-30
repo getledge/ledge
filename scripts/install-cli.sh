@@ -103,8 +103,17 @@ trim() {
 has_control_chars() {
   local s="$1"
   local cleaned
-  cleaned="$(printf '%s' "$s" | tr -d '\000-\037\177')"
+  cleaned="$(printf '%s' "$s" | LC_ALL=C tr -d '\000-\037\177')"
   [ "$s" != "$cleaned" ]
+}
+
+expand_tilde() {
+  local p="$1"
+  case "$p" in
+    "~")   printf '%s' "$HOME" ;;
+    "~"/*) printf '%s/%s' "${HOME%/}" "${p#\~/}" ;;
+    *)     printf '%s' "$p" ;;
+  esac
 }
 
 json_escape() {
@@ -149,7 +158,11 @@ detect_platform() {
 file_perm_octal() {
   local path="$1"
   if [ "$OS_NAME" = "darwin" ]; then
-    stat -f '%Lp' "$path"
+    if [ -x /usr/bin/stat ]; then
+      /usr/bin/stat -f '%Lp' "$path"
+    else
+      stat -f '%Lp' "$path" 2>/dev/null || stat -c '%a' "$path"
+    fi
   else
     stat -c '%a' "$path"
   fi
@@ -876,7 +889,11 @@ prompt_line() {
   else
     printf '  %s: ' "$label" >&2
   fi
-  IFS= read -r answer || true
+  if ! IFS= read -r answer; then
+    if [ -z "$answer" ]; then
+      die "Input closed (EOF); cancelled."
+    fi
+  fi
   answer="$(trim "$answer")"
   if [ -z "$answer" ]; then
     printf '%s' "$default_val"
@@ -890,10 +907,20 @@ prompt_secret() {
   local answer=""
   printf '  %s: ' "$label" >&2
   if [ -t 0 ]; then
-    IFS= read -r -s answer || true
-    printf '\n' >&2
+    if ! IFS= read -r -s answer; then
+      printf '\n' >&2
+      if [ -z "$answer" ]; then
+        die "Input closed (EOF); cancelled."
+      fi
+    else
+      printf '\n' >&2
+    fi
   else
-    IFS= read -r answer || true
+    if ! IFS= read -r answer; then
+      if [ -z "$answer" ]; then
+        die "Input closed (EOF); cancelled."
+      fi
+    fi
   fi
   answer="$(trim "$answer")"
   printf '%s' "$answer"
@@ -909,7 +936,11 @@ prompt_yes_no() {
   local answer=""
   while true; do
     printf '  %s %s[%s]%s: ' "$label" "$C_DIM" "$hint" "$C_RESET" >&2
-    IFS= read -r answer || true
+    if ! IFS= read -r answer; then
+      if [ -z "$answer" ]; then
+        die "Input closed (EOF); cancelled."
+      fi
+    fi
     answer="$(trim "$answer")"
     if [ -z "$answer" ]; then
       [ "$default_yn" = "y" ] && return 0 || return 1
@@ -935,7 +966,7 @@ run_interactive_tui() {
   else
     local default_bin_dir="${CFG_BIN_DIR:-$HOME/.local/bin}"
     CFG_BIN_DIR="$(prompt_line "Install directory" "$default_bin_dir")"
-    CFG_BIN_DIR="${CFG_BIN_DIR/#\~/$HOME}"
+    CFG_BIN_DIR="$(expand_tilde "$CFG_BIN_DIR")"
 
     local default_bin_name="${CFG_BIN_NAME:-ledge}"
     while true; do
@@ -961,7 +992,7 @@ run_interactive_tui() {
               CFG_DOWNLOAD_URL="$src_choice"
               ;;
             *)
-              CFG_BINARY="${src_choice/#\~/$HOME}"
+              CFG_BINARY="$(expand_tilde "$src_choice")"
               ;;
           esac
         fi
@@ -976,7 +1007,7 @@ run_interactive_tui() {
           while true; do
             local bin_input=""
             bin_input="$(prompt_line "Path to prebuilt binary or https:// download URL" "")"
-            bin_input="${bin_input/#\~/$HOME}"
+            bin_input="$(expand_tilde "$bin_input")"
             case "$bin_input" in
               https://*)
                 CFG_DOWNLOAD_URL="$bin_input"
@@ -1079,7 +1110,7 @@ run_interactive_tui() {
         2)
           local fpath=""
           fpath="$(prompt_line "Path to existing 0600 token file" "$default_tok_path")"
-          fpath="${fpath/#\~/$HOME}"
+          fpath="$(expand_tilde "$fpath")"
           local ferr=""
           if ferr="$(validate_existing_token_file "$fpath")"; then
             CFG_TOKEN_FILE="$fpath"
@@ -1111,7 +1142,7 @@ run_interactive_tui() {
       CFG_CA_CERT=""
       break
     fi
-    ca_in="${ca_in/#\~/$HOME}"
+    ca_in="$(expand_tilde "$ca_in")"
     local ca_err=""
     if ca_err="$(validate_ca_cert_file "$ca_in")"; then
       CFG_CA_CERT="$ca_in"
@@ -1219,11 +1250,11 @@ verify_binary_checksum() {
     bname="$(basename "$bin_path")"
     expected="$(awk -v name="$bname" '$2 == name || $2 == ("*" name) {print $1; exit}' "$CFG_CHECKSUM_FILE" | tr 'A-F' 'a-f')"
     if [ -z "$expected" ]; then
-      # Fallback if the file has a single checksum entry
+      # Fallback if the file has a single checksum entry (portable across BSD/macOS and GNU awk)
       local line_count
-      line_count="$(awk '/^[0-9A-Fa-f]{64}[ \t]/ { c++ } END { print c+0 }' "$CFG_CHECKSUM_FILE")"
+      line_count="$(awk 'length($1) == 64 && $1 ~ /^[0-9A-Fa-f]+$/ { c++ } END { print c+0 }' "$CFG_CHECKSUM_FILE")"
       if [ "$line_count" = "1" ]; then
-        expected="$(awk '/^[0-9A-Fa-f]{64}[ \t]/ { print $1; exit }' "$CFG_CHECKSUM_FILE" | tr 'A-F' 'a-f')"
+        expected="$(awk 'length($1) == 64 && $1 ~ /^[0-9A-Fa-f]+$/ { print $1; exit }' "$CFG_CHECKSUM_FILE" | tr 'A-F' 'a-f')"
       else
         die "Could not find checksum entry for ${bname} in ${CFG_CHECKSUM_FILE}"
       fi
@@ -1312,7 +1343,7 @@ run_with_optional_sudo() {
     if ! command -v sudo >/dev/null 2>&1; then
       die "Cannot write to target directory without elevated privileges and 'sudo' is unavailable (try --bin-dir \$HOME/.local/bin)"
     fi
-    if [ "$CFG_MODE" = "non-interactive" ]; then
+    if [ "$CFG_MODE" = "non-interactive" ] || [ ! -t 0 ]; then
       sudo -n "$@" || die "Non-interactive sudo failed; rerun with privileges or use a writable --bin-dir (e.g. \$HOME/.local/bin)"
     else
       sudo "$@"
@@ -1433,16 +1464,30 @@ update_shell_rc_file() {
   local default_cfg_dir
   default_cfg_dir="$(default_config_dir)"
 
+  local include_path="0"
+  if [ "$CFG_CONFIGURE_ONLY" != "1" ] || [ -x "${CFG_BIN_DIR}/${CFG_BIN_NAME}" ]; then
+    include_path="1"
+  fi
+  local include_config="0"
+  if [ "$CFG_CONFIG_DIR" != "$default_cfg_dir" ]; then
+    include_config="1"
+  fi
+
+  if [ "$include_path" = "0" ] && [ "$include_config" = "0" ]; then
+    info "No PATH or LEDGE_CONFIG entries needed in ${rc_file}; leaving it unchanged"
+    return 0
+  fi
+
   local block=""
   block="${start_marker}"
-  if [ "$CFG_CONFIGURE_ONLY" != "1" ]; then
+  if [ "$include_path" = "1" ]; then
     block="${block}
 case \":\$PATH:\" in
   *:\"${CFG_BIN_DIR}\":*) ;;
   *) export PATH=\"${CFG_BIN_DIR}:\$PATH\" ;;
 esac"
   fi
-  if [ "$CFG_CONFIG_DIR" != "$default_cfg_dir" ]; then
+  if [ "$include_config" = "1" ]; then
     block="${block}
 export LEDGE_CONFIG=\"${CFG_CONFIG_DIR}/cli.json\""
   fi
@@ -1534,12 +1579,12 @@ main() {
   if [ -z "$CFG_CONFIG_DIR" ]; then
     CFG_CONFIG_DIR="$(default_config_dir)"
   fi
-  CFG_CONFIG_DIR="${CFG_CONFIG_DIR/#\~/$HOME}"
+  CFG_CONFIG_DIR="$(expand_tilde "$CFG_CONFIG_DIR")"
 
   if [ -z "$CFG_BIN_DIR" ]; then
     CFG_BIN_DIR="$HOME/.local/bin"
   fi
-  CFG_BIN_DIR="${CFG_BIN_DIR/#\~/$HOME}"
+  CFG_BIN_DIR="$(expand_tilde "$CFG_BIN_DIR")"
 
   if [ -z "$CFG_BIN_NAME" ]; then
     CFG_BIN_NAME="ledge"
@@ -1627,7 +1672,7 @@ main() {
     usage_err "Invalid timeout: ${verr}"
   fi
   if [ -n "$CFG_CA_CERT" ]; then
-    CFG_CA_CERT="${CFG_CA_CERT/#\~/$HOME}"
+    CFG_CA_CERT="$(expand_tilde "$CFG_CA_CERT")"
     if ! verr="$(validate_ca_cert_file "$CFG_CA_CERT")"; then
       usage_err "$verr"
     fi
@@ -1641,7 +1686,7 @@ main() {
       usage_err "API read token contains invalid control characters"
     fi
   elif [ "$CFG_TOKEN_SOURCE" = "file" ]; then
-    CFG_TOKEN_FILE="${CFG_TOKEN_FILE/#\~/$HOME}"
+    CFG_TOKEN_FILE="$(expand_tilde "$CFG_TOKEN_FILE")"
     if ! verr="$(validate_existing_token_file "$CFG_TOKEN_FILE")"; then
       usage_err "$verr"
     fi

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/scott/ledge/internal/cli"
@@ -32,5 +33,13 @@ func TestCLIBinaryVersionAndHelp(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := run(ctx, []string{"--help"}, &out, &errBuf); code != cli.ExitOK {
 		t.Fatalf("--help code=%d want 0", code)
+	}
+	if strings.Contains(out.String(), "serve") {
+		t.Fatalf("portable ledge-cli --help should not advertise server subcommands:\n%s", out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(ctx, nil, &out, &errBuf); code != cli.ExitUsage {
+		t.Fatalf("empty args code=%d want %d", code, cli.ExitUsage)
 	}
 }

@@ -33,28 +33,39 @@ type cliVersionInfo struct {
 	Mode       string `json:"mode"`
 }
 
+func printCLIUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: ledge <subcommand> [flags]")
+	fmt.Fprintln(w, "Headless subcommands: query, tail, detail, context, sources, views, diagnostics, errors")
+	fmt.Fprintln(w, "Utility subcommands:  version")
+}
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 {
-		switch args[0] {
-		case "version", "-version", "--version":
-			info := cliVersionInfo{
-				Version:    Version,
-				Commit:     Commit,
-				BuildTime:  BuildTime,
-				GoVersion:  runtime.Version(),
-				GOOS:       runtime.GOOS,
-				GOARCH:     runtime.GOARCH,
-				CGOEnabled: false,
-				Mode:       "cli",
-			}
-			enc := json.NewEncoder(stdout)
-			enc.SetIndent("", "  ")
-			if err := enc.Encode(info); err != nil {
-				fmt.Fprintf(stderr, "ledge: %v\n", err)
-				return cli.ExitError
-			}
-			return cli.ExitOK
+	if len(args) == 0 {
+		printCLIUsage(stderr)
+		return cli.ExitUsage
+	}
+	switch args[0] {
+	case "-h", "--help", "help":
+		printCLIUsage(stdout)
+		return cli.ExitOK
+	case "version", "-version", "--version":
+		info := cliVersionInfo{
+			Version:    Version,
+			Commit:     Commit,
+			BuildTime:  BuildTime,
+			GoVersion:  runtime.Version(),
+			GOOS:       runtime.GOOS,
+			GOARCH:     runtime.GOARCH,
+			CGOEnabled: false,
+			Mode:       "cli",
 		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(info); err != nil {
+			fmt.Fprintf(stderr, "ledge: %v\n", err)
+			return cli.ExitError
+		}
+		return cli.ExitOK
 	}
 	return cli.Run(ctx, args, stdout, stderr)
 }

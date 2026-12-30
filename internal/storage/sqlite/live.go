@@ -35,15 +35,17 @@ type LiveCursor struct {
 // LiveFilter is the fixed generation filter. An empty filter matches every
 // authorized row. MinSeverity <= 1 does not exclude a row.
 type LiveFilter struct {
-	Sources     []string
-	MinSeverity int
-	TraceID     string
-	Terms       []string
-	Predicates  []model.Predicate
+	Sources      []string
+	MinSeverity  int
+	Severities   []int
+	TraceID      string
+	Terms        []string
+	ExcludeTerms []string
+	Predicates   []model.Predicate
 }
 
 func (f LiveFilter) active() bool {
-	return len(f.Sources) > 0 || len(f.Terms) > 0 || len(f.Predicates) > 0 || f.MinSeverity > 1 || f.TraceID != ""
+	return len(f.Sources) > 0 || len(f.Terms) > 0 || len(f.ExcludeTerms) > 0 || len(f.Predicates) > 0 || len(f.Severities) > 0 || f.MinSeverity > 1 || f.TraceID != ""
 }
 
 // LivePage is one poll. Rows are closed before return. Gap is an explicit
@@ -300,7 +302,7 @@ func scanLiveRow(rows *sql.Rows) (model.Record, int64, int64, int, error) {
 }
 
 func liveMatch(rec model.Record, filter LiveFilter) bool {
-	if filter.MinSeverity > 1 && rec.SeverityNumber < filter.MinSeverity {
+	if !model.SeverityMatches(rec.SeverityNumber, filter.MinSeverity, filter.Severities) {
 		return false
 	}
 	if filter.TraceID != "" && rec.TraceID != filter.TraceID {
@@ -318,10 +320,15 @@ func liveMatch(rec model.Record, filter LiveFilter) bool {
 			return false
 		}
 	}
-	if len(filter.Terms) > 0 {
+	if len(filter.Terms) > 0 || len(filter.ExcludeTerms) > 0 {
 		msg := strings.ToLower(rec.Message)
 		for _, term := range filter.Terms {
 			if term == "" || !strings.Contains(msg, strings.ToLower(term)) {
+				return false
+			}
+		}
+		for _, ex := range filter.ExcludeTerms {
+			if ex != "" && strings.Contains(msg, strings.ToLower(ex)) {
 				return false
 			}
 		}
@@ -357,6 +364,70 @@ func livePred(attrs []byte, p model.Predicate) bool {
 	}
 	if p.Op == "exists" {
 		return true
+	}
+	switch p.Op {
+	case "gt", "gte", "lt", "lte":
+		switch p.Type {
+		case "integer":
+			num, ok := cur.(json.Number)
+			if !ok || strings.ContainsAny(num.String(), ".eE") {
+				return false
+			}
+			got, err1 := num.Int64()
+			want, err2 := strconv.ParseInt(strings.TrimSpace(string(p.Value)), 10, 64)
+			if err1 != nil || err2 != nil {
+				return false
+			}
+			switch p.Op {
+			case "gt":
+				return got > want
+			case "gte":
+				return got >= want
+			case "lt":
+				return got < want
+			case "lte":
+				return got <= want
+			}
+		case "real":
+			num, ok := cur.(json.Number)
+			if !ok || !strings.ContainsAny(num.String(), ".eE") {
+				return false
+			}
+			got, err1 := num.Float64()
+			want, err2 := strconv.ParseFloat(strings.TrimSpace(string(p.Value)), 64)
+			if err1 != nil || err2 != nil {
+				return false
+			}
+			switch p.Op {
+			case "gt":
+				return got > want
+			case "gte":
+				return got >= want
+			case "lt":
+				return got < want
+			case "lte":
+				return got <= want
+			}
+		}
+		return false
+	case "prefix", "contains":
+		if p.Type != "string" {
+			return false
+		}
+		s, ok := cur.(string)
+		if !ok {
+			return false
+		}
+		var want string
+		if err := json.Unmarshal(p.Value, &want); err != nil || want == "" {
+			return false
+		}
+		ls := asciiLower(s)
+		lw := asciiLower(want)
+		if p.Op == "prefix" {
+			return strings.HasPrefix(ls, lw)
+		}
+		return strings.Contains(ls, lw)
 	}
 	if p.Op != "eq" && p.Op != "neq" {
 		return false
@@ -422,4 +493,24 @@ func livePred(attrs []byte, p model.Predicate) bool {
 	default:
 		return false
 	}
+}
+
+func asciiLower(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			if b.Len() == 0 {
+				b.Grow(len(s))
+				b.WriteString(s[:i])
+			}
+			b.WriteByte(c + ('a' - 'A'))
+		} else if b.Len() > 0 {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return s
+	}
+	return b.String()
 }

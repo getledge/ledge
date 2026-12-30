@@ -351,7 +351,15 @@ func buildCLICommand(q model.Query) string {
 			parts = append(parts, "--source "+shellSingleQuote(src))
 		}
 	}
-	if q.MinSeverity > 1 {
+	if len(q.Severities) > 0 {
+		sevs, err := model.NormalizeSeverities(q.Severities)
+		if err != nil {
+			sevs = q.Severities
+		}
+		for _, sev := range sevs {
+			parts = append(parts, "--exact-severity "+severityCLILabel(sev))
+		}
+	} else if q.MinSeverity > 1 {
 		parts = append(parts, "--severity "+severityCLILabel(q.MinSeverity))
 	}
 	if q.TraceID != "" {
@@ -360,6 +368,11 @@ func buildCLICommand(q model.Query) string {
 	for _, term := range q.Terms {
 		if term != "" {
 			parts = append(parts, "--term "+shellSingleQuote(term))
+		}
+	}
+	for _, ex := range q.ExcludeTerms {
+		if ex != "" {
+			parts = append(parts, "--exclude-term "+shellSingleQuote(ex))
 		}
 	}
 	for _, p := range q.Predicates {

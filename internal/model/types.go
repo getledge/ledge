@@ -56,8 +56,9 @@ type Receipt struct {
 	ReceivedAt    string `json:"received_at"`
 }
 
-// Predicate is one typed attribute comparison. Op is "eq" or "missing".
-// Type is null, boolean, integer, real, or string. Missing carries no type or value.
+// Predicate is one typed attribute comparison.
+// Op is eq, neq, gt, gte, lt, lte, prefix, contains, exists, or missing.
+// Type is null, boolean, integer, real, or string. Exists and missing carry no value.
 type Predicate struct {
 	Path  []string        `json:"path"`
 	Op    string          `json:"op"`
@@ -67,15 +68,17 @@ type Predicate struct {
 
 // Query params for scoped FTS search. Cursor is an opaque signed page token.
 type Query struct {
-	Sources     []string    `json:"sources"`
-	From        string      `json:"from"`
-	To          string      `json:"to"`
-	MinSeverity int         `json:"min_severity"`
-	TraceID     string      `json:"trace_id,omitempty"`
-	Terms       []string    `json:"terms"`
-	Predicates  []Predicate `json:"predicates,omitempty"`
-	Limit       int         `json:"limit"`
-	Cursor      string      `json:"cursor,omitempty"`
+	Sources      []string    `json:"sources"`
+	From         string      `json:"from"`
+	To           string      `json:"to"`
+	MinSeverity  int         `json:"min_severity"`
+	Severities   []int       `json:"severities,omitempty"`
+	TraceID      string      `json:"trace_id,omitempty"`
+	Terms        []string    `json:"terms"`
+	ExcludeTerms []string    `json:"exclude_terms,omitempty"`
+	Predicates   []Predicate `json:"predicates,omitempty"`
+	Limit        int         `json:"limit"`
+	Cursor       string      `json:"cursor,omitempty"`
 }
 
 // MaxResultBytes is the cumulative materialization budget for search results.

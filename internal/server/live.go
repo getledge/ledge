@@ -487,38 +487,23 @@ func (s *Server) liveFail(w http.ResponseWriter, r *http.Request, status int, st
 }
 
 func (s *Server) liveFilter(f uiForm) (sqlite.LiveFilter, error) {
-	sev := 1
-	if f.Severity != "" {
-		n, err := strconv.Atoi(f.Severity)
-		if err != nil {
-			return sqlite.LiveFilter{}, errForm
-		}
-		sev = n
-	}
-	preds, err := f.searchPreds()
+	now := s.now()
+	f.Preset = "custom"
+	f.From = now.Add(-time.Minute).Format(time.RFC3339Nano)
+	f.To = now.Add(time.Minute).Format(time.RFC3339Nano)
+	f.Cursor = ""
+	q, err := s.queryFromForm(f)
 	if err != nil {
 		return sqlite.LiveFilter{}, err
 	}
-	now := s.now()
-	q := model.Query{
-		Sources:     append([]string(nil), f.Sources...),
-		From:        now.Add(-time.Minute).Format(time.RFC3339Nano),
-		To:          now.Add(time.Minute).Format(time.RFC3339Nano),
-		MinSeverity: sev,
-		TraceID:     f.TraceID,
-		Terms:       f.searchTerms(),
-		Predicates:  preds,
-		Limit:       200,
-	}
-	if err := model.ValidateQuery(q); err != nil {
-		return sqlite.LiveFilter{}, err
-	}
 	return sqlite.LiveFilter{
-		Sources:     q.Sources,
-		MinSeverity: q.MinSeverity,
-		TraceID:     q.TraceID,
-		Terms:       q.Terms,
-		Predicates:  q.Predicates,
+		Sources:      q.Sources,
+		MinSeverity:  q.MinSeverity,
+		Severities:   q.Severities,
+		TraceID:      q.TraceID,
+		Terms:        q.Terms,
+		ExcludeTerms: q.ExcludeTerms,
+		Predicates:   q.Predicates,
 	}, nil
 }
 
@@ -585,11 +570,13 @@ func (s *Server) liveAuth(w http.ResponseWriter, r *http.Request) (sqlite.Sessio
 	allowed := map[string]bool{
 		"csrf": true, "intent": true, "client": true, "live_gen": true,
 		"cursor_received": true, "cursor_id": true, "as_of": true, "severity": true,
-		"trace_id": true,
-		"source":   true, "term": true, "path": true, "op": true, "ptype": true, "pval": true,
+		"exact_severity": true, "trace_id": true, "q": true, "q_hash": true,
+		"source": true, "term": true, "exclude_term": true,
+		"path": true, "op": true, "ptype": true, "pval": true,
 	}
 	multi := map[string]bool{
-		"term": true, "source": true, "path": true, "op": true, "ptype": true, "pval": true,
+		"term": true, "exclude_term": true, "exact_severity": true,
+		"source": true, "path": true, "op": true, "ptype": true, "pval": true,
 	}
 	for k := range r.PostForm {
 		if !allowed[k] {

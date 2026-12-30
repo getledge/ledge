@@ -12,7 +12,7 @@ It is built for small-to-medium single-node deployments that want fast full-text
 
 ## Product Highlights
 
-- **Log Investigation UI (`/investigate`)**: Dense log table with FTS5 phrase search, typed attribute predicates (`eq`, `neq`, `exists`, `missing`), 24-bucket severity volume histogram, surrounding-log context, bounded exports, saved views, keyboard navigation, and live polling (`Live`).
+- **Log Investigation UI (`/investigate`)**: Dense log table with unified query bar (`level:ERROR http.status>=500 -health "timeout"`), positive and excluded FTS5 phrase search, exact/multi-severity band filters, typed attribute predicates (`eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `prefix`, `contains`, `exists`, `missing`), one-click attribute filter/exclude, 24-bucket severity volume histogram, surrounding-log context, bounded exports, saved views, keyboard navigation, and live polling (`Live`).
 - **Error Tracking & Triage (`/errors`)**: Automatic deterministic error grouping inside the ingest transaction (`ERROR`/`FATAL` events or `exception.*` / `error.*` attributes), volatile token normalization (`<TS>`, `<UUID>`, `<IP>`, `<HEX>`, `<NUM>`), stack-trace inspection, `open` / `resolved` / `ignored` triage, automatic regression reopening (`resolved -> open`), and one-click navigation to correlated logs.
 - **Error & Saved-View Webhook Alerts (`/alerts`)**: Non-blocking post-commit webhooks for new/regressed error issues and scheduled saved-view threshold/absence rules with `json`/`slack`/`discord` payloads, write-only HMAC-SHA256 signing, per-key cooldowns, and strict SSRF protection ([docs/ALERTS.md](docs/ALERTS.md)).
 - **End-to-End Trace Correlation**: Indexes W3C `trace_id` and `span_id` across ingest, search, error issues, CLI, and UI.

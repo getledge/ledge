@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/scott/ledge/internal/model"
 )
@@ -50,19 +51,52 @@ func ParseSeverity(raw string) (int, error) {
 	return n, nil
 }
 
+// ParseExactSeverities parses repeatable (or comma-separated) severity values
+// into a normalized, deduplicated, sorted slice of 1..24 severity numbers.
+func ParseExactSeverities(raws []string) ([]int, error) {
+	if len(raws) == 0 {
+		return nil, nil
+	}
+	var out []int
+	for _, r := range raws {
+		parts := strings.Split(r, ",")
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				return nil, fmt.Errorf("invalid --exact-severity %q: empty severity", r)
+			}
+			n, err := ParseSeverity(p)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, n)
+		}
+	}
+	norm, err := model.NormalizeSeverities(out)
+	if err != nil {
+		return nil, fmt.Errorf("invalid --exact-severity: at most %d severity values allowed", model.MaxSeverities)
+	}
+	return norm, nil
+}
+
 // ParsePredicate parses either:
-//   - string equality shorthand: path=value (e.g. env=prod, http.method=GET)
-//   - typed form: path:op:type:value (e.g. task.attempt:eq:integer:1,
-//     http.ok:eq:boolean:true, latency:eq:real:1.5, err:eq:null:, key:missing)
+//   - shorthand forms:
+//     path=value (eq string), path!=value (neq string),
+//     path>n / path>=n / path<n / path<=n (numeric integer/real comparison),
+//     path^=value (prefix string), path~=value (contains string)
+//   - typed form: path:op[:type[:value]]
+//     (e.g. task.attempt:eq:integer:1, http.status:gte:integer:500,
+//      http.path:prefix:string:/api/, http.ok:eq:boolean:true,
+//      latency:eq:real:1.5, err:eq:null:, key:missing, key:exists)
 func ParsePredicate(raw string) (model.Predicate, error) {
 	if raw == "" {
 		return model.Predicate{}, errors.New("predicate must not be empty")
 	}
-	eqIdx := strings.IndexByte(raw, '=')
+	shortIdx, shortOp := findShorthandOp(raw)
 	colonIdx := strings.IndexByte(raw, ':')
 
 	// Colon-delimited typed form: path:op[:type[:value]]
-	if colonIdx >= 0 && (eqIdx < 0 || colonIdx < eqIdx) {
+	if colonIdx >= 0 && (shortIdx < 0 || colonIdx < shortIdx) {
 		parts := strings.SplitN(raw, ":", 4)
 		if len(parts) < 2 {
 			return model.Predicate{}, fmt.Errorf("invalid predicate %q", raw)
@@ -135,30 +169,111 @@ func ParsePredicate(raw string) (model.Predicate, error) {
 			default:
 				return model.Predicate{}, fmt.Errorf("invalid predicate %q: unsupported type %q", raw, typ)
 			}
+		case "gt", "gte", "lt", "lte":
+			if len(parts) < 4 || parts[3] == "" {
+				return model.Predicate{}, fmt.Errorf("invalid predicate %q: expected path:%s:integer|real:value", raw, op)
+			}
+			typ := parts[2]
+			val := parts[3]
+			switch typ {
+			case "integer":
+				n, err := strconv.ParseInt(val, 10, 64)
+				if err != nil {
+					return model.Predicate{}, fmt.Errorf("invalid predicate %q: invalid integer %q", raw, val)
+				}
+				return model.Predicate{Path: segs, Op: op, Type: "integer", Value: json.RawMessage(strconv.FormatInt(n, 10))}, nil
+			case "real":
+				f, err := strconv.ParseFloat(val, 64)
+				if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+					return model.Predicate{}, fmt.Errorf("invalid predicate %q: invalid real %q", raw, val)
+				}
+				return model.Predicate{Path: segs, Op: op, Type: "real", Value: json.RawMessage(strconv.FormatFloat(f, 'g', -1, 64))}, nil
+			default:
+				return model.Predicate{}, fmt.Errorf("invalid predicate %q: %s only supports integer or real type", raw, op)
+			}
+		case "prefix", "contains":
+			if len(parts) < 4 {
+				return model.Predicate{}, fmt.Errorf("invalid predicate %q: expected path:%s:string:value", raw, op)
+			}
+			if parts[2] != "string" {
+				return model.Predicate{}, fmt.Errorf("invalid predicate %q: %s only supports string type", raw, op)
+			}
+			return buildStringMatchPredicate(raw, segs, op, parts[3])
 		default:
 			return model.Predicate{}, fmt.Errorf("invalid predicate %q: unsupported op %q", raw, op)
 		}
 	}
 
-	// Shorthand string equality form: path=value
-	if eqIdx > 0 {
-		segs, err := parsePredicatePath(raw[:eqIdx])
+	// Shorthand forms: path=value, path!=value, path>=n, path^=val, path~=val, etc.
+	if shortIdx > 0 {
+		segs, err := parsePredicatePath(raw[:shortIdx])
 		if err != nil {
 			return model.Predicate{}, fmt.Errorf("invalid predicate %q: %w", raw, err)
 		}
-		enc, err := json.Marshal(raw[eqIdx+1:])
-		if err != nil {
-			return model.Predicate{}, fmt.Errorf("invalid predicate %q: %w", raw, err)
+		val := raw[shortIdx+len(shortOp):]
+		switch shortOp {
+		case "=":
+			enc, err := json.Marshal(val)
+			if err != nil {
+				return model.Predicate{}, fmt.Errorf("invalid predicate %q: %w", raw, err)
+			}
+			return model.Predicate{Path: segs, Op: "eq", Type: "string", Value: enc}, nil
+		case "!=":
+			enc, err := json.Marshal(val)
+			if err != nil {
+				return model.Predicate{}, fmt.Errorf("invalid predicate %q: %w", raw, err)
+			}
+			return model.Predicate{Path: segs, Op: "neq", Type: "string", Value: enc}, nil
+		case "^=":
+			return buildStringMatchPredicate(raw, segs, "prefix", val)
+		case "~=":
+			return buildStringMatchPredicate(raw, segs, "contains", val)
+		case ">", ">=", "<", "<=":
+			op := map[string]string{">": "gt", ">=": "gte", "<": "lt", "<=": "lte"}[shortOp]
+			if val == "" {
+				return model.Predicate{}, fmt.Errorf("invalid predicate %q: numeric comparison requires a value", raw)
+			}
+			if !strings.ContainsAny(val, ".eE") {
+				if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+					return model.Predicate{Path: segs, Op: op, Type: "integer", Value: json.RawMessage(strconv.FormatInt(n, 10))}, nil
+				}
+			}
+			if f, err := strconv.ParseFloat(val, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+				return model.Predicate{Path: segs, Op: op, Type: "real", Value: json.RawMessage(strconv.FormatFloat(f, 'g', -1, 64))}, nil
+			}
+			return model.Predicate{}, fmt.Errorf("invalid predicate %q: %s requires integer or finite real value", raw, shortOp)
 		}
-		return model.Predicate{
-			Path:  segs,
-			Op:    "eq",
-			Type:  "string",
-			Value: enc,
-		}, nil
 	}
 
 	return model.Predicate{}, fmt.Errorf("invalid predicate %q: expected path=value or path:op:type:value", raw)
+}
+
+func buildStringMatchPredicate(raw string, segs []string, op, val string) (model.Predicate, error) {
+	if val == "" || len(val) > model.MaxTermBytes || !utf8.ValidString(val) || strings.ContainsRune(val, 0) {
+		return model.Predicate{}, fmt.Errorf("invalid predicate %q: %s requires non-empty UTF-8 string <= %d bytes", raw, op, model.MaxTermBytes)
+	}
+	enc, err := json.Marshal(val)
+	if err != nil {
+		return model.Predicate{}, fmt.Errorf("invalid predicate %q: %w", raw, err)
+	}
+	return model.Predicate{Path: segs, Op: op, Type: "string", Value: enc}, nil
+}
+
+func findShorthandOp(s string) (int, string) {
+	for i := 0; i < len(s); i++ {
+		if i+1 < len(s) {
+			two := s[i : i+2]
+			switch two {
+			case ">=", "<=", "!=", "^=", "~=":
+				return i, two
+			}
+		}
+		switch s[i] {
+		case '=', '>', '<':
+			return i, s[i : i+1]
+		}
+	}
+	return -1, ""
 }
 
 func parsePredicatePath(raw string) ([]string, error) {

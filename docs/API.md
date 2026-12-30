@@ -81,13 +81,16 @@ Runs one bounded historical search page (preserving the 100k SQLite VM-step
 budget and signed keyset pagination cursors).
 
 **Request fields** (all optional):
+- `q` (`string`, unified query-bar expression merged with explicit fields before validation — supports bare words / `"quoted phrases"`, `-word` / `-"phrase"`, `level:WARN,ERROR`, `level>=WARN`, `source:src_demo_api`, `trace:<32-hex>`, and typed attribute predicates `=`, `!=`, `>`, `>=`, `<`, `<=`, `^=`, `~=`, `:*`, `-path:*`)
 - `from`, `to` (RFC3339 UTC timestamps, max 7-day window)
 - `preset` (`"5m"`, `"15m"`, `"1h"`, `"24h"`; default `"15m"` when `from`/`to` omitted)
 - `view` (name of a saved view in the token's workspace; returns `404 not_found` if absent)
 - `sources` (`[]string`, max 32)
-- `min_severity` (`int`, `1..24`, default `1`)
-- `terms` (`[]string`, max 8 FTS5 phrase terms)
-- `predicates` (`[]Predicate`, max 8 typed attribute predicates)
+- `min_severity` (`int`, `1..24`, default `1`; used when `severities` is empty)
+- `severities` (`[]int`, max 6 values in `1..24`; matches each selected OTel severity band: `TRACE` 1..4, `DEBUG` 5..8, `INFO` 9..12, `WARN` 13..16, `ERROR` 17..20, `FATAL` 21..24)
+- `terms` (`[]string`, positive FTS5 phrase terms; `len(terms) + len(exclude_terms) <= 8`)
+- `exclude_terms` (`[]string`, excluded FTS5 phrase terms; `len(terms) + len(exclude_terms) <= 8`)
+- `predicates` (`[]Predicate`, max 8 typed attribute predicates: `eq`, `neq`, `gt`, `gte`, `lt`, `lte` for `integer`/`real` only, `prefix`/`contains` for non-empty `string` `<= 128` bytes, `exists`, `missing`)
 - `trace_id` (32 lowercase hex W3C trace ID)
 - `limit` (`int`, `1..200`, default `200`)
 - `cursor` (opaque signed `next_cursor` from a previous page; may be sent alone)
@@ -100,10 +103,24 @@ curl -sS -X POST "https://<PUBLIC_HOST>/api/v1/query" \
   -d '{
     "preset": "15m",
     "sources": ["src_demo_api"],
-    "min_severity": 17,
+    "severities": [13, 17],
     "terms": ["timeout"],
+    "exclude_terms": ["healthcheck"],
+    "predicates": [
+      {"path": ["http", "status"], "op": "gte", "type": "integer", "value": 500},
+      {"path": ["http", "path"], "op": "prefix", "type": "string", "value": "/api/"}
+    ],
     "limit": 50,
     "include_histogram": true
+  }'
+
+# Or using the unified query bar field `q`:
+curl -sS -X POST "https://<PUBLIC_HOST>/api/v1/query" \
+  -H "Authorization: Bearer <API_READ_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "preset": "15m",
+    "q": "source:src_demo_api level:WARN,ERROR http.status>=500 http.path^=/api/ -healthcheck \"db timeout\""
   }'
 ```
 
@@ -217,7 +234,9 @@ anchor does not exist in the token's workspace or is past retention.
 
 Returns up to `limit` (clamped `1..200`, default `50`) recent retained matching
 events in ascending `ingest_id` order along with the committed `watermark` to
-hand off to `POST /api/v1/live/poll`.
+hand off to `POST /api/v1/live/poll`. Accepts the same `q`, `sources`,
+`min_severity`, `severities`, `terms`, `exclude_terms`, `predicates`, and
+`trace_id` filters as `/api/v1/query`.
 
 ```bash
 curl -sS -X POST "https://<PUBLIC_HOST>/api/v1/live/tail" \

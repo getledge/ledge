@@ -1,7 +1,9 @@
 package server
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -56,7 +58,9 @@ func (s *Server) formWithExtra(w http.ResponseWriter, r *http.Request, extraAllo
 
 	allowed := map[string]bool{
 		"csrf": true, "source": true, "from": true, "to": true,
-		"severity": true, "trace_id": true, "term": true, "id": true, "generation": true,
+		"severity": true, "exact_severity": true, "trace_id": true, "term": true, "exclude_term": true,
+		"q": true, "q_hash": true,
+		"id": true, "generation": true,
 		"sequence": true, "origin": true, "cursor": true,
 		"preset": true, "intent": true, "view": true,
 		"path": true, "op": true, "ptype": true, "pval": true,
@@ -65,7 +69,8 @@ func (s *Server) formWithExtra(w http.ResponseWriter, r *http.Request, extraAllo
 		allowed[k] = true
 	}
 	multi := map[string]bool{
-		"term": true, "source": true, "path": true, "op": true, "ptype": true, "pval": true,
+		"term": true, "exclude_term": true, "exact_severity": true,
+		"source": true, "path": true, "op": true, "ptype": true, "pval": true,
 	}
 	for k := range r.PostForm {
 		if !allowed[k] {
@@ -156,7 +161,7 @@ func parseQuery(r *http.Request) (model.Query, error) {
 	return q, nil
 }
 
-var intentRe = regexp.MustCompile(`^(search|auto_search|filter|add_term|add_pred|clear|save_view|open_view|delete_view|remove_term:[0-7]|remove_pred:[0-7])$`)
+var intentRe = regexp.MustCompile(`^(search|auto_search|filter|add_term|add_exclude_term|add_pred|clear|save_view|open_view|delete_view|remove_term:[0-7]|remove_exclude_term:[0-7]|remove_pred:[0-7])$`)
 
 var viewNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
@@ -170,25 +175,31 @@ type predInput struct {
 
 // uiForm is the posted investigation form, including empty rows kept for redisplay.
 type uiForm struct {
-	Preset     string
-	Sources    []string
-	From       string
-	To         string
-	Severity   string
-	TraceID    string
-	Terms      []string
-	Preds      []predInput
-	Cursor     string
-	ViewName   string
-	Intent     string
-	ID         string
-	Origin     string
-	Generation string
-	Sequence   string
+	Q            string
+	QHash        string
+	Preset       string
+	Sources      []string
+	From         string
+	To           string
+	Severity     string
+	Severities   []string
+	TraceID      string
+	Terms        []string
+	ExcludeTerms []string
+	Preds        []predInput
+	Cursor       string
+	ViewName     string
+	Intent       string
+	ID           string
+	Origin       string
+	Generation   string
+	Sequence     string
 }
 
 func parseUI(r *http.Request) (uiForm, error) {
 	f := uiForm{
+		Q:          r.PostFormValue("q"),
+		QHash:      r.PostFormValue("q_hash"),
 		Preset:     r.PostFormValue("preset"),
 		From:       r.PostFormValue("from"),
 		To:         r.PostFormValue("to"),
@@ -207,7 +218,13 @@ func parseUI(r *http.Request) (uiForm, error) {
 			f.Sources = append(f.Sources, src)
 		}
 	}
+	for _, sev := range r.PostForm["exact_severity"] {
+		if sev != "" {
+			f.Severities = append(f.Severities, sev)
+		}
+	}
 	f.Terms = append([]string(nil), r.PostForm["term"]...)
+	f.ExcludeTerms = append([]string(nil), r.PostForm["exclude_term"]...)
 	paths := r.PostForm["path"]
 	ops := r.PostForm["op"]
 	types := r.PostForm["ptype"]
@@ -215,7 +232,7 @@ func parseUI(r *http.Request) (uiForm, error) {
 	if len(ops) != len(paths) || len(types) != len(paths) || len(vals) != len(paths) {
 		return f, errForm
 	}
-	if len(paths) > model.MaxPredicates || len(f.Terms) > model.MaxTerms {
+	if len(paths) > model.MaxPredicates || len(f.Terms) > model.MaxTerms || len(f.ExcludeTerms) > model.MaxTerms || len(f.Severities) > model.MaxSeverities {
 		return f, errForm
 	}
 	for i := range paths {
@@ -225,7 +242,7 @@ func parseUI(r *http.Request) (uiForm, error) {
 }
 
 func (f uiForm) cursorOnly() bool {
-	return f.Cursor != "" && f.From == "" && f.To == ""
+	return f.Cursor != "" && f.From == "" && f.To == "" && strings.TrimSpace(f.Q) == ""
 }
 
 func (f uiForm) searchTerms() []string {
@@ -236,6 +253,39 @@ func (f uiForm) searchTerms() []string {
 		}
 	}
 	return out
+}
+
+func (f uiForm) searchExcludeTerms() []string {
+	var out []string
+	for _, t := range f.ExcludeTerms {
+		if t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (f uiForm) searchSeverities() ([]int, error) {
+	if len(f.Severities) == 0 {
+		return nil, nil
+	}
+	raw := make([]int, 0, len(f.Severities))
+	for _, s := range f.Severities {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return nil, errForm
+		}
+		raw = append(raw, n)
+	}
+	return model.NormalizeSeverities(raw)
+}
+
+func queryBarHash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
 }
 
 func (f uiForm) searchPreds() ([]model.Predicate, error) {
@@ -259,36 +309,59 @@ func predFromInput(p predInput) (model.Predicate, error) {
 	if p.Op == "missing" || p.Op == "exists" {
 		return pred, nil
 	}
-	if p.Op != "eq" && p.Op != "neq" {
-		return pred, errForm
-	}
-	pred.Type = p.Type
-	switch p.Type {
-	case "null":
-		if p.Op == "neq" {
+	switch p.Op {
+	case "eq", "neq":
+		pred.Type = p.Type
+		switch p.Type {
+		case "null":
+			if p.Op == "neq" {
+				return pred, errForm
+			}
+			pred.Value = []byte("null")
+		case "boolean":
+			if p.Value != "true" && p.Value != "false" {
+				return pred, errForm
+			}
+			pred.Value = []byte(p.Value)
+		case "integer", "real":
+			if p.Value == "" {
+				return pred, errForm
+			}
+			pred.Value = []byte(strings.TrimSpace(p.Value))
+		case "string":
+			raw, err := json.Marshal(p.Value)
+			if err != nil {
+				return pred, errForm
+			}
+			pred.Value = raw
+		default:
 			return pred, errForm
 		}
-		pred.Value = []byte("null")
-	case "boolean":
-		if p.Value != "true" && p.Value != "false" {
+		return pred, nil
+	case "gt", "gte", "lt", "lte":
+		if p.Type != "integer" && p.Type != "real" {
 			return pred, errForm
 		}
-		pred.Value = []byte(p.Value)
-	case "integer", "real":
-		if p.Value == "" {
+		if strings.TrimSpace(p.Value) == "" {
 			return pred, errForm
 		}
+		pred.Type = p.Type
 		pred.Value = []byte(strings.TrimSpace(p.Value))
-	case "string":
+		return pred, nil
+	case "prefix", "contains":
+		if p.Type != "string" || p.Value == "" {
+			return pred, errForm
+		}
 		raw, err := json.Marshal(p.Value)
 		if err != nil {
 			return pred, errForm
 		}
+		pred.Type = "string"
 		pred.Value = raw
+		return pred, nil
 	default:
 		return pred, errForm
 	}
-	return pred, nil
 }
 
 func inputsFromPreds(preds []model.Predicate) []predInput {

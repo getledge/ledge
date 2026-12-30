@@ -20,8 +20,10 @@ type attrNode struct {
 	PType       string
 	PValue      string
 	Filterable  bool
+	Excludable  bool
 	Unsupported bool
 	FilterID    string
+	ExcludeID   string
 }
 
 func walkAttrs(raw []byte) []attrNode {
@@ -41,6 +43,7 @@ func walkAttrs(raw []byte) []attrNode {
 	var out []attrNode
 	walkObject(obj, nil, 0, &out)
 	n := 0
+	ex := 0
 	for i := range out {
 		if out[i].Filterable {
 			n++
@@ -48,6 +51,15 @@ func walkAttrs(raw []byte) []attrNode {
 				out[i].FilterID = "btn-filter"
 			} else {
 				out[i].FilterID = "btn-filter-" + itoaAttr(n)
+			}
+			if out[i].PType != "null" {
+				out[i].Excludable = true
+				ex++
+				if ex == 1 {
+					out[i].ExcludeID = "btn-exclude"
+				} else {
+					out[i].ExcludeID = "btn-exclude-" + itoaAttr(ex)
+				}
 			}
 		}
 	}

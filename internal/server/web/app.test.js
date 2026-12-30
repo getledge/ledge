@@ -807,6 +807,36 @@ test('clearProtected scrubs all protected forms and live-filter inputs', () => {
   assert.strictEqual(liveFilter2.removed, true);
 });
 
+test('live start freezes exact_severity, exclude_term, and query bar into live-form', () => {
+  const env = liveEnv();
+  const sevCheck = env.doc.createElement('input');
+  sevCheck.name = 'exact_severity';
+  sevCheck.value = '17';
+  sevCheck.checked = true;
+  env.filters.appendChild(sevCheck);
+  const exTerm = env.doc.createElement('input');
+  exTerm.name = 'exclude_term';
+  exTerm.value = 'healthcheck';
+  env.filters.appendChild(exTerm);
+  const qb = env.doc.createElement('input');
+  qb.id = 'f-query-bar';
+  qb.name = 'q';
+  qb.value = 'http.status>=500 -healthcheck';
+  env.filters.appendChild(qb);
+  env.elements['f-query-bar'] = qb;
+
+  env.fire('click', env.elements['btn-live-start']);
+  const frozenSev = env.form.querySelectorAll('input[name=exact_severity]');
+  assert.strictEqual(frozenSev.length, 1);
+  assert.strictEqual(frozenSev[0].value, '17');
+  const frozenEx = env.form.querySelectorAll('input[name=exclude_term]');
+  assert.strictEqual(frozenEx.length, 1);
+  assert.strictEqual(frozenEx[0].value, 'healthcheck');
+  const frozenQ = env.form.querySelectorAll('input[name=q]');
+  assert.strictEqual(frozenQ.length, 1);
+  assert.strictEqual(frozenQ[0].value, 'http.status>=500 -healthcheck');
+});
+
 test('admin.js scrubs minted token value and csrf on pagehide and reloads on persisted pageshow', () => {
   const ADMIN_JS_PATH = 'internal/server/web/admin.js';
   const winListeners = {};

@@ -394,10 +394,16 @@ func buildHistogramSQL(workspace string, q model.Query, fromMicro, toMicro, span
 	}
 	if len(q.Terms) > 0 {
 		b.WriteString(` AND logs_fts MATCH ?`)
-		args = append(args, ftsMatch(q.Terms))
+		args = append(args, ftsMatchWithExcludes(q.Terms, q.ExcludeTerms))
+	} else if len(q.ExcludeTerms) > 0 {
+		b.WriteString(` AND NOT EXISTS (SELECT 1 FROM logs_fts WHERE logs_fts.rowid = l.ingest_id AND logs_fts MATCH ?)`)
+		args = append(args, ftsMatchOr(q.ExcludeTerms))
 	}
-	b.WriteString(` AND l.event_time >= ? AND l.event_time < ? AND l.received_at >= ? AND l.severity_number >= ? AND l.ingest_id <= ?`)
-	args = append(args, fromMicro, toMicro, cutoff, q.MinSeverity, wm)
+	b.WriteString(` AND l.event_time >= ? AND l.event_time < ? AND l.received_at >= ?`)
+	args = append(args, fromMicro, toMicro, cutoff)
+	appendSeverityClause(&b, &args, q.MinSeverity, q.Severities)
+	b.WriteString(` AND l.ingest_id <= ?`)
+	args = append(args, wm)
 	for _, p := range q.Predicates {
 		if err := appendPredicate(&b, &args, p); err != nil {
 			return "", nil, err

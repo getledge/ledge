@@ -189,13 +189,36 @@ func printRuntimeError(stderr io.Writer, subcmd string, err error, secret string
 	return ExitError
 }
 
-func parseFilterFlags(sources, terms, rawPreds []string, sevRaw, traceID string) ([]string, []string, []model.Predicate, int, string, error) {
+type parsedFilters struct {
+	q            string
+	sources      []string
+	terms        []string
+	excludeTerms []string
+	preds        []model.Predicate
+	minSev       int
+	severities   []int
+	traceID      string
+}
+
+func parseFilterFlags(qExpr string, sources, terms, excludeTerms, rawPreds []string, sevRaw string, exactSevRaw []string, traceID string) (parsedFilters, error) {
 	minSev, err := ParseSeverity(sevRaw)
 	if err != nil {
-		return nil, nil, nil, 0, "", err
+		return parsedFilters{}, err
+	}
+	sevs, err := ParseExactSeverities(exactSevRaw)
+	if err != nil {
+		return parsedFilters{}, err
 	}
 	if traceID != "" && !model.ValidTraceID(traceID) {
-		return nil, nil, nil, 0, "", fmt.Errorf("invalid --trace-id %q: expected 32 lowercase hex characters", traceID)
+		return parsedFilters{}, fmt.Errorf("invalid --trace-id %q: expected 32 lowercase hex characters", traceID)
+	}
+	if len(terms)+len(excludeTerms) > model.MaxTerms {
+		return parsedFilters{}, fmt.Errorf("too many terms/exclude-terms (max %d combined)", model.MaxTerms)
+	}
+	for _, ex := range excludeTerms {
+		if ex == "" || len(ex) > model.MaxTermBytes || strings.ContainsRune(ex, 0) {
+			return parsedFilters{}, fmt.Errorf("invalid --exclude-term %q: must be 1..%d bytes", ex, model.MaxTermBytes)
+		}
 	}
 	var preds []model.Predicate
 	if len(rawPreds) > 0 {
@@ -203,12 +226,26 @@ func parseFilterFlags(sources, terms, rawPreds []string, sevRaw, traceID string)
 		for _, rp := range rawPreds {
 			p, err := ParsePredicate(rp)
 			if err != nil {
-				return nil, nil, nil, 0, "", err
+				return parsedFilters{}, err
 			}
 			preds = append(preds, p)
 		}
 	}
-	return sources, terms, preds, minSev, traceID, nil
+	if strings.TrimSpace(qExpr) != "" {
+		if _, err := model.ParseQueryBar(qExpr); err != nil {
+			return parsedFilters{}, fmt.Errorf("invalid --q expression: %w", err)
+		}
+	}
+	return parsedFilters{
+		q:            qExpr,
+		sources:      sources,
+		terms:        terms,
+		excludeTerms: excludeTerms,
+		preds:        preds,
+		minSev:       minSev,
+		severities:   sevs,
+		traceID:      traceID,
+	}, nil
 }
 
 func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -219,21 +256,25 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	bindCommonFlags(fs, &common)
 
 	var (
-		since       time.Duration
-		fromStr     string
-		toStr       string
-		preset      string
-		view        string
-		sources     stringSliceFlag
-		severityRaw string
-		terms       stringSliceFlag
-		rawPreds    stringSliceFlag
-		traceID     string
-		limit       int
-		cursor      string
-		format      string
-		failOnMatch bool
+		qExpr        string
+		since        time.Duration
+		fromStr      string
+		toStr        string
+		preset       string
+		view         string
+		sources      stringSliceFlag
+		severityRaw  string
+		exactSevRaw  stringSliceFlag
+		terms        stringSliceFlag
+		excludeTerms stringSliceFlag
+		rawPreds     stringSliceFlag
+		traceID      string
+		limit        int
+		cursor       string
+		format       string
+		failOnMatch  bool
 	)
+	fs.StringVar(&qExpr, "q", "", "unified query bar expression (e.g. 'level:ERROR http.status>=500 -health')")
 	fs.DurationVar(&since, "since", 15*time.Minute, "relative lookback duration (e.g. 15m, 1h, 24h)")
 	fs.StringVar(&fromStr, "from", "", "start timestamp (RFC3339 UTC)")
 	fs.StringVar(&toStr, "to", "", "end timestamp (RFC3339 UTC)")
@@ -241,8 +282,10 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.StringVar(&view, "view", "", "saved view name")
 	fs.Var(&sources, "source", "filter by source_id (repeatable)")
 	fs.StringVar(&severityRaw, "severity", "", "minimum severity (TRACE|DEBUG|INFO|WARN|ERROR|FATAL or 1..24)")
+	fs.Var(&exactSevRaw, "exact-severity", "exact severity band (TRACE|DEBUG|INFO|WARN|ERROR|FATAL or 1..24, repeatable)")
 	fs.Var(&terms, "term", "FTS5 phrase term (repeatable)")
-	fs.Var(&rawPreds, "pred", "attribute predicate: path=value or path:op:type:value (repeatable)")
+	fs.Var(&excludeTerms, "exclude-term", "excluded FTS5 phrase term (repeatable)")
+	fs.Var(&rawPreds, "pred", "attribute predicate: shorthand (path=val, path!=val, path>=n, path^=val, path~=val) or path:op:type:value (repeatable)")
 	fs.StringVar(&traceID, "trace-id", "", "W3C trace ID (32 lowercase hex)")
 	fs.IntVar(&limit, "limit", 50, "maximum events to return (1..200)")
 	fs.StringVar(&cursor, "cursor", "", "opaque pagination cursor from previous query")
@@ -269,16 +312,16 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		explicit[f.Name] = true
 	})
 
-	srcs, tms, preds, minSev, tid, err := parseFilterFlags(sources, terms, rawPreds, severityRaw, traceID)
+	fl, err := parseFilterFlags(qExpr, sources, terms, excludeTerms, rawPreds, severityRaw, exactSevRaw, traceID)
 	if err != nil {
 		return printUsageError(stderr, "query", err)
 	}
 
 	var req QueryRequest
 	cursorOnly := explicit["cursor"] &&
-		!explicit["since"] && !explicit["from"] && !explicit["to"] && !explicit["preset"] &&
-		!explicit["view"] && !explicit["source"] && !explicit["severity"] &&
-		!explicit["term"] && !explicit["pred"] && !explicit["trace-id"] && !explicit["limit"]
+		!explicit["q"] && !explicit["since"] && !explicit["from"] && !explicit["to"] && !explicit["preset"] &&
+		!explicit["view"] && !explicit["source"] && !explicit["severity"] && !explicit["exact-severity"] &&
+		!explicit["term"] && !explicit["exclude-term"] && !explicit["pred"] && !explicit["trace-id"] && !explicit["limit"]
 
 	if cursorOnly {
 		req.Cursor = cursor
@@ -294,14 +337,17 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 
 		req = QueryRequest{
-			View:        view,
-			Sources:     srcs,
-			MinSeverity: minSev,
-			Terms:       tms,
-			Predicates:  preds,
-			TraceID:     tid,
-			Limit:       limit,
-			Cursor:      cursor,
+			Q:            fl.q,
+			View:         view,
+			Sources:      fl.sources,
+			MinSeverity:  fl.minSev,
+			Severities:   fl.severities,
+			Terms:        fl.terms,
+			ExcludeTerms: fl.excludeTerms,
+			Predicates:   fl.preds,
+			TraceID:      fl.traceID,
+			Limit:        limit,
+			Cursor:       cursor,
 		}
 
 		switch {
@@ -394,21 +440,27 @@ func runTail(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	bindCommonFlags(fs, &common)
 
 	var (
-		sources     stringSliceFlag
-		severityRaw string
-		terms       stringSliceFlag
-		rawPreds    stringSliceFlag
-		traceID     string
-		limit       int
-		interval    time.Duration
-		once        bool
-		maxPolls    int
-		format      string
+		qExpr        string
+		sources      stringSliceFlag
+		severityRaw  string
+		exactSevRaw  stringSliceFlag
+		terms        stringSliceFlag
+		excludeTerms stringSliceFlag
+		rawPreds     stringSliceFlag
+		traceID      string
+		limit        int
+		interval     time.Duration
+		once         bool
+		maxPolls     int
+		format       string
 	)
+	fs.StringVar(&qExpr, "q", "", "unified query bar expression (e.g. 'level:ERROR http.status>=500 -health')")
 	fs.Var(&sources, "source", "filter by source_id (repeatable)")
 	fs.StringVar(&severityRaw, "severity", "", "minimum severity (TRACE|DEBUG|INFO|WARN|ERROR|FATAL or 1..24)")
+	fs.Var(&exactSevRaw, "exact-severity", "exact severity band (TRACE|DEBUG|INFO|WARN|ERROR|FATAL or 1..24, repeatable)")
 	fs.Var(&terms, "term", "FTS5 phrase term (repeatable)")
-	fs.Var(&rawPreds, "pred", "attribute predicate: path=value or path:op:type:value (repeatable)")
+	fs.Var(&excludeTerms, "exclude-term", "excluded FTS5 phrase term (repeatable)")
+	fs.Var(&rawPreds, "pred", "attribute predicate: shorthand (path=val, path!=val, path>=n, path^=val, path~=val) or path:op:type:value (repeatable)")
 	fs.StringVar(&traceID, "trace-id", "", "W3C trace ID (32 lowercase hex)")
 	fs.IntVar(&limit, "limit", 50, "maximum events per fetch (1..200)")
 	fs.DurationVar(&interval, "interval", time.Second, "poll interval (minimum 250ms)")
@@ -437,7 +489,7 @@ func runTail(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return printUsageError(stderr, "tail", errors.New("--max-polls must be >= 0"))
 	}
 
-	srcs, tms, preds, minSev, tid, err := parseFilterFlags(sources, terms, rawPreds, severityRaw, traceID)
+	fl, err := parseFilterFlags(qExpr, sources, terms, excludeTerms, rawPreds, severityRaw, exactSevRaw, traceID)
 	if err != nil {
 		return printUsageError(stderr, "tail", err)
 	}
@@ -448,12 +500,15 @@ func runTail(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	tailResp, err := client.LiveTail(ctx, LiveTailRequest{
-		Sources:     srcs,
-		MinSeverity: minSev,
-		Terms:       tms,
-		Predicates:  preds,
-		TraceID:     tid,
-		Limit:       limit,
+		Q:            fl.q,
+		Sources:      fl.sources,
+		MinSeverity:  fl.minSev,
+		Severities:   fl.severities,
+		Terms:        fl.terms,
+		ExcludeTerms: fl.excludeTerms,
+		Predicates:   fl.preds,
+		TraceID:      fl.traceID,
+		Limit:        limit,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -488,13 +543,16 @@ func runTail(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		polls++
 
 		pollResp, err := client.LivePoll(ctx, LivePollRequest{
-			AfterID:     afterID,
-			Sources:     srcs,
-			MinSeverity: minSev,
-			Terms:       tms,
-			Predicates:  preds,
-			TraceID:     tid,
-			Limit:       limit,
+			AfterID:      afterID,
+			Q:            fl.q,
+			Sources:      fl.sources,
+			MinSeverity:  fl.minSev,
+			Severities:   fl.severities,
+			Terms:        fl.terms,
+			ExcludeTerms: fl.excludeTerms,
+			Predicates:   fl.preds,
+			TraceID:      fl.traceID,
+			Limit:        limit,
 		})
 		if err != nil {
 			if ctx.Err() != nil {

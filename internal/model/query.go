@@ -44,13 +44,21 @@ func ValidateQuery(q Query) error {
 	if q.MinSeverity < 1 || q.MinSeverity > 24 {
 		return ErrValidation
 	}
+	if _, err := NormalizeSeverities(q.Severities); err != nil {
+		return err
+	}
 	if q.TraceID != "" && !ValidTraceID(q.TraceID) {
 		return ErrValidation
 	}
-	if len(q.Terms) > MaxTerms {
+	if len(q.Terms)+len(q.ExcludeTerms) > MaxTerms {
 		return ErrValidation
 	}
 	for _, t := range q.Terms {
+		if t == "" || len(t) > MaxTermBytes || !utf8.ValidString(t) || strings.ContainsRune(t, 0) {
+			return ErrValidation
+		}
+	}
+	for _, t := range q.ExcludeTerms {
 		if t == "" || len(t) > MaxTermBytes || !utf8.ValidString(t) || strings.ContainsRune(t, 0) {
 			return ErrValidation
 		}
@@ -129,9 +137,39 @@ func validatePredicate(p *Predicate) error {
 			return ErrValidation
 		}
 		return validateEq(p)
+	case "gt", "gte", "lt", "lte":
+		if p.Type != "integer" && p.Type != "real" {
+			return ErrValidation
+		}
+		return validateEq(p)
+	case "prefix", "contains":
+		if p.Type != "string" {
+			return ErrValidation
+		}
+		return validateStringMatch(p)
 	default:
 		return ErrValidation
 	}
+}
+
+func validateStringMatch(p *Predicate) error {
+	var s string
+	dec := json.NewDecoder(bytes.NewReader(p.Value))
+	if err := dec.Decode(&s); err != nil || !utf8.ValidString(s) {
+		return ErrValidation
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return ErrValidation
+	}
+	if s == "" || len(s) > MaxTermBytes || strings.ContainsRune(s, 0) {
+		return ErrValidation
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return ErrValidation
+	}
+	p.Value = raw
+	return nil
 }
 
 func validatePath(segs []string) error {

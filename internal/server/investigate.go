@@ -105,6 +105,22 @@ func (s *Server) searchPOST(w http.ResponseWriter, r *http.Request) {
 		if i, ok := intentIndex(f.Intent); ok {
 			f.Terms = dropIndex(f.Terms, i)
 		}
+		f.Q = ""
+		f.QHash = ""
+		s.renderFiltersForm(w, r, sess, f, copyReady)
+		return
+	case f.Intent == "add_exclude_term":
+		if len(f.ExcludeTerms) < model.MaxTerms {
+			f.ExcludeTerms = append(f.ExcludeTerms, "")
+		}
+		s.renderFiltersForm(w, r, sess, f, copyReady)
+		return
+	case strings.HasPrefix(f.Intent, "remove_exclude_term:"):
+		if i, ok := intentIndex(f.Intent); ok {
+			f.ExcludeTerms = dropIndex(f.ExcludeTerms, i)
+		}
+		f.Q = ""
+		f.QHash = ""
 		s.renderFiltersForm(w, r, sess, f, copyReady)
 		return
 	case f.Intent == "add_pred":
@@ -117,6 +133,8 @@ func (s *Server) searchPOST(w http.ResponseWriter, r *http.Request) {
 		if i, ok := intentIndex(f.Intent); ok {
 			f.Preds = dropPred(f.Preds, i)
 		}
+		f.Q = ""
+		f.QHash = ""
 		s.renderFiltersForm(w, r, sess, f, copyReady)
 		return
 	case f.Intent == "delete_view":
@@ -195,11 +213,15 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, sess sqlite.S
 			f.To = q.To
 			f.Sources = append([]string(nil), q.Sources...)
 			f.Severity = strconv.Itoa(q.MinSeverity)
+			f.Severities = intStrings(q.Severities)
 			f.TraceID = q.TraceID
 			f.Terms = append([]string(nil), q.Terms...)
+			f.ExcludeTerms = append([]string(nil), q.ExcludeTerms...)
 			f.Preds = inputsFromPreds(q.Predicates)
 			f.Preset = "custom"
 			f.Cursor = ""
+			f.Q = ""
+			f.QHash = ""
 		}
 		s.writeQueryError(w, r, sess, f, err)
 		return
@@ -220,7 +242,7 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, sess sqlite.S
 		v.Focus = "results"
 	}
 	v.OriginID = f.Origin
-	v.SyncFilters = f.Intent == "filter"
+	v.SyncFilters = f.Intent == "filter" || f.QHash != queryBarHash(f.Q)
 	if len(page.Rows) == 0 {
 		has, herr := s.store.HasRetainedLogs(r.Context(), sess.WorkspaceID)
 		if herr != nil {
@@ -245,18 +267,6 @@ func (s *Server) queryFor(r *http.Request, sess sqlite.Session, f uiForm) (model
 }
 
 func (s *Server) queryFromForm(f uiForm) (model.Query, error) {
-	sev := 1
-	if f.Severity != "" {
-		n, err := strconv.Atoi(f.Severity)
-		if err != nil {
-			return model.Query{}, errForm
-		}
-		sev = n
-	}
-	preds, err := f.searchPreds()
-	if err != nil {
-		return model.Query{}, err
-	}
 	from, to := f.From, f.To
 	if d, ok := relativePresets[f.Preset]; ok && f.Cursor == "" {
 		// A fresh relative search evaluates the window at this request.
@@ -267,16 +277,65 @@ func (s *Server) queryFromForm(f uiForm) (model.Query, error) {
 	} else if f.Preset != "" && f.Preset != "custom" {
 		return model.Query{}, errForm
 	}
+
+	qEdited := f.QHash != queryBarHash(f.Q)
+	if qEdited && f.QHash != "" {
+		// User edited an already-synced query bar; treat it as authoritative
+		// for filter clauses while preserving the active time range.
+		base := model.Query{
+			From:        from,
+			To:          to,
+			MinSeverity: 1,
+			Limit:       200,
+			Cursor:      f.Cursor,
+		}
+		var err error
+		if strings.TrimSpace(f.Q) != "" {
+			base, err = model.MergeQueryBar(base, f.Q)
+			if err != nil {
+				return model.Query{}, err
+			}
+		}
+		if err := model.ValidateQuery(base); err != nil {
+			return model.Query{}, err
+		}
+		return base, nil
+	}
+
+	sev := 1
+	if f.Severity != "" {
+		n, err := strconv.Atoi(f.Severity)
+		if err != nil {
+			return model.Query{}, errForm
+		}
+		sev = n
+	}
+	sevs, err := f.searchSeverities()
+	if err != nil {
+		return model.Query{}, err
+	}
+	preds, err := f.searchPreds()
+	if err != nil {
+		return model.Query{}, err
+	}
 	q := model.Query{
-		Sources:     append([]string(nil), f.Sources...),
-		From:        from,
-		To:          to,
-		MinSeverity: sev,
-		TraceID:     f.TraceID,
-		Terms:       f.searchTerms(),
-		Predicates:  preds,
-		Limit:       200,
-		Cursor:      f.Cursor,
+		Sources:      append([]string(nil), f.Sources...),
+		From:         from,
+		To:           to,
+		MinSeverity:  sev,
+		Severities:   sevs,
+		TraceID:      f.TraceID,
+		Terms:        f.searchTerms(),
+		ExcludeTerms: f.searchExcludeTerms(),
+		Predicates:   preds,
+		Limit:        200,
+		Cursor:       f.Cursor,
+	}
+	if qEdited && strings.TrimSpace(f.Q) != "" {
+		q, err = model.MergeQueryBar(q, f.Q)
+		if err != nil {
+			return model.Query{}, err
+		}
 	}
 	if err := model.ValidateQuery(q); err != nil {
 		return model.Query{}, err
@@ -367,13 +426,15 @@ func (s *Server) saveView(w http.ResponseWriter, r *http.Request, sess sqlite.Se
 		return
 	}
 	err = s.store.SaveView(r.Context(), sess.WorkspaceID, sqlite.SavedView{
-		Name:        f.ViewName,
-		Preset:      f.Preset,
-		MinSeverity: q.MinSeverity,
-		TraceID:     q.TraceID,
-		Sources:     q.Sources,
-		Terms:       q.Terms,
-		Predicates:  q.Predicates,
+		Name:         f.ViewName,
+		Preset:       f.Preset,
+		MinSeverity:  q.MinSeverity,
+		Severities:   q.Severities,
+		TraceID:      q.TraceID,
+		Sources:      q.Sources,
+		Terms:        q.Terms,
+		ExcludeTerms: q.ExcludeTerms,
+		Predicates:   q.Predicates,
 	})
 	if err != nil {
 		if errors.Is(err, sqlite.ErrViewLimit) {
@@ -438,12 +499,16 @@ func (s *Server) openView(w http.ResponseWriter, r *http.Request, sess sqlite.Se
 	f.Preset = found.Preset
 	f.Sources = append([]string(nil), found.Sources...)
 	f.Terms = append([]string(nil), found.Terms...)
+	f.ExcludeTerms = append([]string(nil), found.ExcludeTerms...)
 	f.Preds = inputsFromPreds(found.Predicates)
 	f.Severity = strconv.Itoa(found.MinSeverity)
+	f.Severities = intStrings(found.Severities)
 	f.TraceID = found.TraceID
 	f.Cursor = ""
 	f.From = ""
 	f.To = ""
+	f.Q = ""
+	f.QHash = ""
 	s.runSearch(w, r, sess, f)
 }
 
@@ -461,11 +526,12 @@ func (s *Server) blankView(r *http.Request, sess sqlite.Session) view {
 		defaultSources = []string{chosen}
 	}
 	f := uiForm{
-		Preset:   "15m",
-		Severity: "1",
-		Sources:  defaultSources,
-		Terms:    []string{""},
-		Preds:    []predInput{{Op: "eq", Type: "string"}},
+		Preset:       "15m",
+		Severity:     "1",
+		Sources:      defaultSources,
+		Terms:        []string{""},
+		ExcludeTerms: []string{""},
+		Preds:        []predInput{{Op: "eq", Type: "string"}},
 	}
 	q := model.Query{
 		Sources:     defaultSources,
@@ -475,6 +541,8 @@ func (s *Server) blankView(r *http.Request, sess sqlite.Session) view {
 		Limit:       200,
 	}
 	v := s.viewFromQuery(r, sess, f, q)
+	v.QueryBar = ""
+	v.QueryBarHash = ""
 	v.Status = copyReady
 	v.Focus = "source"
 	v.SuppressResults = true
@@ -486,6 +554,7 @@ func (s *Server) viewFromForm(r *http.Request, sess sqlite.Session, f uiForm) vi
 	if n, err := strconv.Atoi(f.Severity); err == nil {
 		sev = n
 	}
+	sevs, _ := f.searchSeverities()
 	preset := f.Preset
 	if preset == "" {
 		preset = "custom"
@@ -498,18 +567,25 @@ func (s *Server) viewFromForm(r *http.Request, sess sqlite.Session, f uiForm) vi
 	}
 	preds, _ := f.searchPreds()
 	q := model.Query{
-		Sources:     append([]string(nil), f.Sources...),
-		From:        from,
-		To:          to,
-		MinSeverity: sev,
-		TraceID:     f.TraceID,
-		Terms:       f.searchTerms(),
-		Predicates:  preds,
-		Limit:       200,
+		Sources:      append([]string(nil), f.Sources...),
+		From:         from,
+		To:           to,
+		MinSeverity:  sev,
+		Severities:   sevs,
+		TraceID:      f.TraceID,
+		Terms:        f.searchTerms(),
+		ExcludeTerms: f.searchExcludeTerms(),
+		Predicates:   preds,
+		Limit:        200,
 	}
 	v := s.viewFromQuery(r, sess, f, q)
 	v.TermFields = append([]string(nil), f.Terms...)
+	v.ExcludeTermFields = append([]string(nil), f.ExcludeTerms...)
 	v.PredFields = append([]predInput(nil), f.Preds...)
+	if f.Q != "" {
+		v.QueryBar = f.Q
+		v.QueryBarHash = f.QHash
+	}
 	s.ensureSlots(&v)
 	return v
 }
@@ -543,7 +619,12 @@ func (s *Server) viewFromQuery(r *http.Request, sess sqlite.Session, f uiForm, q
 		v.Window = formatUTC(q.From) + " to " + formatUTC(q.To) + " UTC"
 	}
 	v.TermFields = append([]string(nil), q.Terms...)
+	v.ExcludeTermFields = append([]string(nil), q.ExcludeTerms...)
 	v.PredFields = inputsFromPreds(q.Predicates)
+	if len(q.Terms) > 0 || len(q.ExcludeTerms) > 0 || len(q.Predicates) > 0 || len(q.Severities) > 0 || q.MinSeverity > 1 || q.TraceID != "" || strings.TrimSpace(f.Q) != "" {
+		v.QueryBar = model.FormatQueryBar(q)
+		v.QueryBarHash = queryBarHash(v.QueryBar)
+	}
 	s.ensureSlots(&v)
 	s.attachCatalog(r, sess.WorkspaceID, &v)
 	return v
@@ -553,9 +634,23 @@ func (s *Server) ensureSlots(v *view) {
 	if len(v.TermFields) == 0 {
 		v.TermFields = []string{""}
 	}
+	if len(v.ExcludeTermFields) == 0 {
+		v.ExcludeTermFields = []string{""}
+	}
 	if len(v.PredFields) == 0 {
 		v.PredFields = []predInput{{Op: "eq", Type: "string"}}
 	}
+}
+
+func intStrings(in []int) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, n := range in {
+		out[i] = strconv.Itoa(n)
+	}
+	return out
 }
 
 func (s *Server) attachSources(r *http.Request, workspaceID string, v *view) {

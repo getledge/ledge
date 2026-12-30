@@ -59,8 +59,10 @@
 <input type="hidden" name="from" value="{{.Start}}">
 <input type="hidden" name="to" value="{{.End}}">
 <input type="hidden" name="severity" value="{{$.Query.MinSeverity}}">
+{{range $.Query.Severities}}<input type="hidden" name="exact_severity" value="{{.}}">{{end}}
 {{if $.Query.TraceID}}<input type="hidden" name="trace_id" value="{{$.Query.TraceID}}">{{end}}
 {{range $.Query.Terms}}<input type="hidden" name="term" value="{{.}}">{{end}}
+{{range $.Query.ExcludeTerms}}<input type="hidden" name="exclude_term" value="{{.}}">{{end}}
 {{range $.PredFields}}
 <input type="hidden" name="path" value="{{.Path}}">
 <input type="hidden" name="op" value="{{.Op}}">

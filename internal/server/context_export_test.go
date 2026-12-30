@@ -548,15 +548,21 @@ func TestHistogramSVGZeroInlineStylesBucketZoomAndAPI(t *testing.T) {
 	}
 	html := string(body)
 
-	// Verify CSP-safe SVG histogram with stacked rects and ZERO inline style="" or <script>.
+	// Verify CSP-safe SVG histogram with clickable bars, stacked rects, and ZERO inline style="" or <script>.
 	for _, want := range []string{
 		`id="histogram-region"`,
 		`<svg class="hist-svg" viewBox="0 0 720 120"`,
+		`<g class="hist-bar" data-bucket-index="2" role="button" tabindex="0"`,
+		`<g class="hist-bar" data-bucket-index="18" role="button" tabindex="0"`,
+		`<rect class="hist-bar-hit"`,
 		`<rect class="hist-info"`,
 		`<rect class="hist-error"`,
 		`<rect class="hist-fatal"`,
 		`id="hist-bucket-2"`,
 		`id="hist-bucket-18"`,
+		`id="f-from" class="mono-input"`,
+		`id="f-to" class="mono-input"`,
+		`class="mono-input" id="f-trace-id"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("results histogram missing %q in:\n%s", want, html)
@@ -566,6 +572,30 @@ func TestHistogramSVGZeroInlineStylesBucketZoomAndAPI(t *testing.T) {
 		if strings.Contains(html, forbid) {
 			t.Fatalf("results HTML contains forbidden CSP pattern %q", forbid)
 		}
+	}
+
+	// Verify auto_search intent runs search and omits autofocus on #results-heading so sidebar focus is preserved.
+	autoVals := url.Values{
+		"csrf":       {csrf},
+		"preset":     {"custom"},
+		"source":     {"src_demo_api"},
+		"from":       {base.Format(time.RFC3339Nano)},
+		"to":         {base.Add(24 * time.Minute).Format(time.RFC3339Nano)},
+		"severity":   {"17"},
+		"intent":     {"auto_search"},
+		"generation": {"3"},
+		"sequence":   {"3"},
+	}
+	aCode, aHdr, aBody := postForm(t, client, origin, "/investigate/search", autoVals, true)
+	if aCode != http.StatusOK || aHdr.Get("X-Fragment-Kind") != "results" {
+		t.Fatalf("auto_search status=%d kind=%q body=%s", aCode, aHdr.Get("X-Fragment-Kind"), aBody)
+	}
+	aHTML := string(aBody)
+	if !strings.Contains(aHTML, "early error event") || !strings.Contains(aHTML, "late fatal event") || strings.Contains(aHTML, "early info event") {
+		t.Fatalf("auto_search returned unexpected rows:\n%s", aHTML)
+	}
+	if strings.Contains(aHTML, `id="results-heading" tabindex="-1" autofocus`) {
+		t.Fatalf("auto_search must not emit autofocus on #results-heading")
 	}
 
 	// Click bucket 18 zoom form and verify it narrows window to [12:18, 12:19) and syncs #filters OOB.

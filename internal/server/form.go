@@ -156,7 +156,7 @@ func parseQuery(r *http.Request) (model.Query, error) {
 	return q, nil
 }
 
-var intentRe = regexp.MustCompile(`^(search|filter|add_term|add_pred|clear|save_view|open_view|delete_view|remove_term:[0-7]|remove_pred:[0-7])$`)
+var intentRe = regexp.MustCompile(`^(search|auto_search|filter|add_term|add_pred|clear|save_view|open_view|delete_view|remove_term:[0-7]|remove_pred:[0-7])$`)
 
 var viewNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 

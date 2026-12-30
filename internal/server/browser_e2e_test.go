@@ -363,6 +363,24 @@ func TestBrowserE2E(t *testing.T) {
 	if _, err := store.Commit(context.Background(), scope, oneEvent(t, 41, when, "synthetic checkout accepted", `{"task":{"attempt":1},"note":"done"}`)); err != nil {
 		t.Fatal(err)
 	}
+	commitServerNativeBatch(t, store, scope, 44, []model.Event{
+		{
+			EventID:        "00000044-0000-4000-8000-000000000001",
+			EventTime:      S.Add(-10 * time.Minute).UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano),
+			SeverityNumber: 17,
+			SeverityText:   "ERROR",
+			Message:        "synthetic hist-early",
+			Attributes:     json.RawMessage(`{"bucket":"early"}`),
+		},
+		{
+			EventID:        "00000044-0000-4000-8000-000000000002",
+			EventTime:      S.Add(-2 * time.Minute).UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano),
+			SeverityNumber: 17,
+			SeverityText:   "ERROR",
+			Message:        "synthetic hist-late",
+			Attributes:     json.RawMessage(`{"bucket":"late"}`),
+		},
+	})
 	hostile := `synthetic hostile <script>alert(1)</script> <div hx-get="/evil">x</div>`
 	if _, err := store.Commit(context.Background(), scope, oneEvent(t, 42, when, hostile, `{"k":1}`)); err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@
 <div class="hist-title-group">
 <span class="hist-title">Log Volume Histogram</span>
 <span class="meta-muted">{{.Histogram.Total}} matched events{{if .Window}} · {{.Window}}{{end}}</span>
+{{if gt .Histogram.Total 0}}<span class="hist-hint">Click a bar to filter</span>{{end}}
 </div>
 <ul class="hist-legend" aria-label="Severity legend">
 {{if gt .Histogram.TraceTotal 0}}<li><span class="hist-swatch sw-trace" aria-hidden="true"></span>TRACE {{.Histogram.TraceTotal}}</li>{{end}}
@@ -23,7 +24,7 @@
 <li><span class="hist-swatch sw-fatal" aria-hidden="true"></span>FATAL {{.Histogram.FatalTotal}}</li>
 </ul>
 </div>
-<svg class="hist-svg" viewBox="0 0 720 120" role="img" aria-label="Severity volume histogram">
+<svg class="hist-svg" viewBox="0 0 720 120" role="group" aria-label="Severity volume histogram">
 <line class="hist-grid" x1="34" y1="10" x2="714" y2="10"></line>
 <line class="hist-grid" x1="34" y1="54" x2="714" y2="54"></line>
 <line class="hist-axis" x1="34" y1="98" x2="714" y2="98"></line>
@@ -31,8 +32,14 @@
 <text class="hist-tick-y" x="28" y="57">{{.Histogram.Mid}}</text>
 <text class="hist-tick-y" x="28" y="101">0</text>
 {{range .Histogram.Buckets}}
+{{if gt .Total 0}}
+<g class="hist-bar" data-bucket-index="{{.Index}}" role="button" tabindex="0" aria-label="Filter to {{.Title}}">
+<title>{{.Title}} — click to filter</title>
+<rect class="hist-bar-hit" x="{{.HitX}}" y="10" width="{{.HitWidth}}" height="88"></rect>
 {{range .Segments}}
 <rect class="{{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.Width}}" height="{{.Height}}" rx="1"><title>{{.Title}}</title></rect>
+{{end}}
+</g>
 {{end}}
 {{end}}
 {{range .Histogram.XLabels}}
@@ -163,8 +170,8 @@
 {{if .SyncFilters}}
 {{template "filters-form-oob" .}}
 {{else}}
-<input type="text" id="f-from" name="from" hx-swap-oob="true" value="{{.Query.From}}">
-<input type="text" id="f-to" name="to" hx-swap-oob="true" value="{{.Query.To}}">
-<input type="text" id="f-trace-id" name="trace_id" hx-swap-oob="true" value="{{.Query.TraceID}}" maxlength="128" autocomplete="off">
+<input type="text" id="f-from" class="mono-input" name="from" hx-swap-oob="true" value="{{.Query.From}}">
+<input type="text" id="f-to" class="mono-input" name="to" hx-swap-oob="true" value="{{.Query.To}}">
+<input type="text" class="mono-input" id="f-trace-id" name="trace_id" hx-swap-oob="true" value="{{.Query.TraceID}}" maxlength="128" autocomplete="off" placeholder="32-hex trace id">
 {{end}}
 {{end}}

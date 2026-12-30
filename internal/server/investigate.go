@@ -216,7 +216,9 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, sess sqlite.S
 	}
 	v.Status = copyResults
 	v.Code = "results"
-	v.Focus = "results"
+	if f.Intent != "auto_search" {
+		v.Focus = "results"
+	}
 	v.OriginID = f.Origin
 	v.SyncFilters = f.Intent == "filter"
 	if len(page.Rows) == 0 {

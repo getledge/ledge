@@ -12,13 +12,77 @@ flags like `ledge -state /var/lib/ledge`), the journald/stdin log shipper
 `errors`) backed by the `/api/v1/*` JSON API documented in
 [docs/API.md](API.md) and [docs/ERRORS.md](ERRORS.md).
 
+For remote workstations, laptops, or CI runners (Linux and macOS, `amd64` and
+`arm64`), Ledge also provides a pure-Go CLI-only entrypoint (`./cmd/ledge-cli`,
+`CGO_ENABLED=0`, zero SQLite/CGO dependencies) and a cross-platform installer
+script ([scripts/install-cli.sh](../scripts/install-cli.sh)).
+
 ---
 
-## Endpoint, TLS, and Token Security
+## Quick Install & Configuration (Linux & macOS)
 
-- **Base URL**: Pass `--url <BASE_URL>` or set `LEDGE_URL`.
+Run the interactive TUI installer to build/install the portable CLI binary,
+configure your Ledge URL/host and read-only API token (`0600`), optionally
+update your shell `PATH`, and verify TLS + authentication:
+
+```bash
+scripts/install-cli.sh
+```
+
+Skip the TUI by providing parameters or environment variables (auto-skips the
+TUI when both URL/host and token are supplied, or force with `--yes` /
+`--non-interactive` / `LEDGE_NON_INTERACTIVE=1`):
+
+```bash
+# Flags + stdin token (safe for automation; avoids tokens in ps):
+printf '%s\n' '<API_READ_TOKEN>' | scripts/install-cli.sh \
+  --host '<PUBLIC_HOST>' \
+  --token-stdin \
+  --bin-dir "$HOME/.local/bin"
+
+# Environment variables:
+LEDGE_URL="https://<PUBLIC_HOST>" \
+LEDGE_READ_TOKEN='<API_READ_TOKEN>' \
+LEDGE_INSTALL_DIR="$HOME/.local/bin" \
+  scripts/install-cli.sh --yes
+
+# Prebuilt binary with checksum verification and an existing 0600 token file:
+scripts/install-cli.sh \
+  --binary /tmp/ledge-v0.11.0-linux-amd64 \
+  --checksum-file /tmp/SHA256SUMS \
+  --url "https://<PUBLIC_HOST>" \
+  --token-file /etc/ledge/read.token \
+  --bin-dir /usr/local/bin \
+  --yes
+```
+
+Run `scripts/install-cli.sh --help` for all flags (`--host`, `--url`,
+`--token-file`, `--token-stdin`, `--ca-cert`, `--timeout`, `--config-dir`,
+`--bin-dir`, `--bin-name`, `--binary`, `--download-url`, `--checksum`,
+`--checksum-file`, `--configure-only`, `--update-shell-rc`, `--skip-verify`).
+
+---
+
+## Endpoint, TLS, Config File, and Token Security
+
+Configuration precedence for every headless subcommand is:
+
+1. Explicit CLI flags (`--url`, `--token-file`, `--ca-cert`, `--timeout`, `--config`)
+2. Environment variables (`LEDGE_URL`, `LEDGE_TOKEN_FILE`, `LEDGE_READ_TOKEN`, `LEDGE_CA_CERT`, `LEDGE_TIMEOUT`, `LEDGE_CONFIG`)
+3. Non-secret private config file (`${XDG_CONFIG_HOME:-~/.config}/ledge/cli.json`, mode `0600`)
+4. Built-in defaults (`--timeout 15s`)
+
+- **Config File (`cli.json`)**: Pass `--config <PATH>` or set `LEDGE_CONFIG`
+  (defaults to `$XDG_CONFIG_HOME/ledge/cli.json` or `~/.config/ledge/cli.json`
+  when present).
+  - Opened with `O_NOFOLLOW | O_CLOEXEC`, verified as a regular `0600` file,
+    and strictly decoded (`url`, `token_file`, `ca_cert`, `timeout`).
+  - Plaintext tokens are intentionally rejected in `cli.json` — point
+    `token_file` at a separate `0600` token file instead.
+- **Base URL**: Pass `--url <BASE_URL>`, set `LEDGE_URL`, or configure `url` in `cli.json`.
   - `https://` is accepted for any valid hostname or IP literal and enforces
-    TLS 1.2 or newer. Pass `--ca-cert <PATH>` for a custom PEM CA bundle.
+    TLS 1.2 or newer. Pass `--ca-cert <PATH>`, set `LEDGE_CA_CERT`, or configure
+    `ca_cert` in `cli.json` for a custom PEM CA bundle.
   - `http://` is accepted **only** for loopback IP literals (`127.0.0.1` or
     `[::1]`) with an explicit port (for example `http://127.0.0.1:8787`).
   - Non-loopback `http://`, userinfo, query strings, fragments, and non-root
@@ -26,13 +90,15 @@ flags like `ledge -state /var/lib/ledge`), the journald/stdin log shipper
   - HTTP redirects (`3xx`) are never followed so `Authorization: Bearer`
     credentials are never forwarded.
   - Response bodies are strictly bounded to `2 MiB` and requests honor
-    `--timeout` (default `15s`).
-- **Read Token**: Pass `--token-file <PATH>` or set `LEDGE_READ_TOKEN`.
+    `--timeout` / `LEDGE_TIMEOUT` / `timeout` (default `15s`).
+- **Read Token**: Pass `--token-file <PATH>`, set `LEDGE_TOKEN_FILE` or
+  `LEDGE_READ_TOKEN`, or configure `token_file` in `cli.json`.
   - There is intentionally **no** plaintext `--token` CLI flag so tokens are
     not exposed in process listings (`ps`).
-  - `--token-file` is opened with `O_NOFOLLOW | O_CLOEXEC`, verified to be a
-    regular file, and rejected with exit code `2` if group, other, or execute
-    permission bits are set (use `chmod 0600 /etc/ledge/read.token`).
+  - `--token-file` (and `LEDGE_TOKEN_FILE` / `token_file`) is opened with
+    `O_NOFOLLOW | O_CLOEXEC`, verified to be a regular file, and rejected with
+    exit code `2` if group, other, or execute permission bits are set (use
+    `chmod 0600 /etc/ledge/read.token`).
   - The token is never echoed to `stdout` or `stderr`.
 
 ```bash

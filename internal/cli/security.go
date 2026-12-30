@@ -169,20 +169,31 @@ func LoadTokenFile(path string) (string, error) {
 	return tok, nil
 }
 
-// LoadToken loads the read token from tokenFile if provided, otherwise from
-// the LEDGE_READ_TOKEN environment variable.
+// LoadToken loads the read token using precedence:
+// explicit tokenFile -> LEDGE_TOKEN_FILE -> LEDGE_READ_TOKEN.
 func LoadToken(tokenFile string) (string, error) {
-	if tokenFile != "" {
+	return LoadTokenWithFallback(tokenFile, "")
+}
+
+// LoadTokenWithFallback loads the read token using precedence:
+// explicit tokenFile -> LEDGE_TOKEN_FILE -> LEDGE_READ_TOKEN -> configTokenFile.
+func LoadTokenWithFallback(tokenFile, configTokenFile string) (string, error) {
+	if strings.TrimSpace(tokenFile) != "" {
 		return LoadTokenFile(tokenFile)
 	}
-	tok := strings.TrimSpace(os.Getenv(envReadToken))
-	if tok == "" {
-		return "", fmt.Errorf("read token required: pass --token-file or set %s", envReadToken)
+	if envPath := strings.TrimSpace(os.Getenv(envTokenFile)); envPath != "" {
+		return LoadTokenFile(envPath)
 	}
-	if strings.ContainsAny(tok, "\r\n\x00") {
-		return "", fmt.Errorf("%s contains invalid control characters", envReadToken)
+	if tok := strings.TrimSpace(os.Getenv(envReadToken)); tok != "" {
+		if strings.ContainsAny(tok, "\r\n\x00") {
+			return "", fmt.Errorf("%s contains invalid control characters", envReadToken)
+		}
+		return tok, nil
 	}
-	return tok, nil
+	if strings.TrimSpace(configTokenFile) != "" {
+		return LoadTokenFile(configTokenFile)
+	}
+	return "", fmt.Errorf("read token required: pass --token-file, set %s / %s, or configure token_file in cli.json", envTokenFile, envReadToken)
 }
 
 // LoadCACertPool loads a custom PEM CA certificate bundle from path.

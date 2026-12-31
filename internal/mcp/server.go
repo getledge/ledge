@@ -197,16 +197,40 @@ func (s *Server) handleLine(ctx context.Context, line []byte) error {
 	if len(trimmed) == 0 {
 		return nil
 	}
-	if !json.Valid(trimmed) {
-		return s.writeError(json.RawMessage("null"), CodeParseError, "Parse error")
+	resp, isNotification, err := s.HandleMessage(ctx, trimmed)
+	if err != nil {
+		return err
+	}
+	if isNotification || len(resp) == 0 {
+		return nil
+	}
+	return s.writeRawLine(resp)
+}
+
+// HandleMessage processes a single JSON-RPC 2.0 request or notification frame.
+// For valid JSON-RPC notifications (no "id" member), it returns (nil, true, nil)
+// so callers can stay silent on stdio or reply 202 Accepted on Streamable HTTP.
+// For requests and JSON-RPC error responses, it returns the marshaled JSON-RPC
+// response payload with isNotification=false.
+func (s *Server) HandleMessage(ctx context.Context, raw []byte) ([]byte, bool, error) {
+	if len(raw) > MaxMessageBytes {
+		b, err := s.marshalError(json.RawMessage("null"), CodeInvalidRequest, errLineTooLong.Error())
+		return b, false, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		b, err := s.marshalError(json.RawMessage("null"), CodeParseError, "Parse error")
+		return b, false, err
 	}
 	if trimmed[0] != '{' {
-		return s.writeError(json.RawMessage("null"), CodeInvalidRequest, "Invalid Request: expected JSON-RPC object")
+		b, err := s.marshalError(json.RawMessage("null"), CodeInvalidRequest, "Invalid Request: expected JSON-RPC object")
+		return b, false, err
 	}
 
 	var req rpcRequest
 	if err := json.Unmarshal(trimmed, &req); err != nil {
-		return s.writeError(json.RawMessage("null"), CodeInvalidRequest, "Invalid Request")
+		b, merr := s.marshalError(json.RawMessage("null"), CodeInvalidRequest, "Invalid Request")
+		return b, false, merr
 	}
 
 	// Notifications omit the "id" member completely and MUST NOT receive a response.
@@ -216,28 +240,33 @@ func (s *Server) handleLine(ctx context.Context, line []byte) error {
 	if !isNotification {
 		idBytes := bytes.TrimSpace(req.ID.raw)
 		if !isValidRequestID(idBytes) {
-			return s.writeError(json.RawMessage("null"), CodeInvalidRequest, "Invalid Request: id must be a string or number")
+			b, err := s.marshalError(json.RawMessage("null"), CodeInvalidRequest, "Invalid Request: id must be a string or number")
+			return b, false, err
 		}
 		respID = idBytes
 	}
 
 	if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
 		if isNotification {
-			return s.writeError(json.RawMessage("null"), CodeInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\" and method is required")
+			b, err := s.marshalError(json.RawMessage("null"), CodeInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\" and method is required")
+			return b, false, err
 		}
-		return s.writeError(respID, CodeInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\" and method is required")
+		b, err := s.marshalError(respID, CodeInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\" and method is required")
+		return b, false, err
 	}
 
 	// Handle notifications silently without emitting any JSON-RPC response.
 	if isNotification {
-		return nil
+		return nil, true, nil
 	}
 
 	result, rpcErr := s.dispatchMethod(ctx, req.Method, req.Params)
 	if rpcErr != nil {
-		return s.writeError(respID, rpcErr.Code, rpcErr.Message)
+		b, err := s.marshalError(respID, rpcErr.Code, rpcErr.Message)
+		return b, false, err
 	}
-	return s.writeResult(respID, result)
+	b, err := s.marshalResult(respID, result)
+	return b, false, err
 }
 
 func isValidRequestID(raw []byte) bool {
@@ -326,19 +355,19 @@ func (s *Server) handleToolsList(rawParams json.RawMessage) (any, *rpcError) {
 	}, nil
 }
 
-func (s *Server) writeResult(id json.RawMessage, result any) error {
-	return s.writeJSONLine(rpcResponse{
+func (s *Server) marshalResult(id json.RawMessage, result any) ([]byte, error) {
+	return s.marshalResponse(rpcResponse{
 		JSONRPC: "2.0",
 		ID:      id,
 		Result:  result,
 	})
 }
 
-func (s *Server) writeError(id json.RawMessage, code int, msg string) error {
+func (s *Server) marshalError(id json.RawMessage, code int, msg string) ([]byte, error) {
 	if len(id) == 0 {
 		id = json.RawMessage("null")
 	}
-	return s.writeJSONLine(rpcResponse{
+	return s.marshalResponse(rpcResponse{
 		JSONRPC: "2.0",
 		ID:      id,
 		Error: &rpcError{
@@ -348,15 +377,29 @@ func (s *Server) writeError(id json.RawMessage, code int, msg string) error {
 	})
 }
 
-func (s *Server) writeJSONLine(resp rpcResponse) error {
+func (s *Server) marshalResponse(resp rpcResponse) ([]byte, error) {
 	raw, err := json.Marshal(resp)
 	if err != nil {
-		return fmt.Errorf("marshal response: %s", s.redact(err.Error()))
+		return nil, fmt.Errorf("marshal response: %s", s.redact(err.Error()))
 	}
-	raw = append(raw, '\n')
+	return raw, nil
+}
+
+func (s *Server) writeError(id json.RawMessage, code int, msg string) error {
+	raw, err := s.marshalError(id, code, msg)
+	if err != nil {
+		return err
+	}
+	return s.writeRawLine(raw)
+}
+
+func (s *Server) writeRawLine(raw []byte) error {
+	line := make([]byte, len(raw)+1)
+	copy(line, raw)
+	line[len(raw)] = '\n'
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if _, err := s.out.Write(raw); err != nil {
+	if _, err := s.out.Write(line); err != nil {
 		return fmt.Errorf("write stdout: %s", s.redact(err.Error()))
 	}
 	return nil

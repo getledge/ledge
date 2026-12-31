@@ -620,3 +620,55 @@ func TestPredicateValidationInsideQueryAndTail(t *testing.T) {
 		t.Fatalf("unknown field inside predicate should fail: %+v", r2)
 	}
 }
+
+func TestHandleMessageDirect(t *testing.T) {
+	fb := &fakeBackend{}
+	srv, err := mcp.NewServer(mcp.Config{
+		Backend: fb,
+		Version: "v1.2.3",
+		Secret:  "ledge_ro_supersecret",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	// Notification produces no payload and isNotification=true.
+	resp, isNote, err := srv.HandleMessage(context.Background(), []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
+	if err != nil || !isNote || len(resp) != 0 {
+		t.Fatalf("notification: got resp=%q isNote=%v err=%v", string(resp), isNote, err)
+	}
+
+	// Valid request returns marshaled JSON-RPC response.
+	resp, isNote, err = srv.HandleMessage(context.Background(), []byte(`{"jsonrpc":"2.0","id":7,"method":"ping"}`))
+	if err != nil || isNote {
+		t.Fatalf("ping: got isNote=%v err=%v", isNote, err)
+	}
+	var env rpcRespEnvelope
+	if err := json.Unmarshal(resp, &env); err != nil {
+		t.Fatalf("unmarshal ping response: %v", err)
+	}
+	if string(env.ID) != "7" || env.Error != nil {
+		t.Fatalf("unexpected ping response: %s", string(resp))
+	}
+
+	// Oversized frame returns JSON-RPC Invalid Request.
+	big := bytes.Repeat([]byte("a"), mcp.MaxMessageBytes+1)
+	resp, isNote, err = srv.HandleMessage(context.Background(), big)
+	if err != nil || isNote {
+		t.Fatalf("oversized: got isNote=%v err=%v", isNote, err)
+	}
+	env = rpcRespEnvelope{}
+	_ = json.Unmarshal(resp, &env)
+	if env.Error == nil || env.Error.Code != mcp.CodeInvalidRequest {
+		t.Fatalf("expected invalid request for oversized frame, got %s", string(resp))
+	}
+
+	// Secret is scrubbed from error messages.
+	resp, isNote, err = srv.HandleMessage(context.Background(), []byte(`{"jsonrpc":"2.0","id":8,"method":"bad_ledge_ro_supersecret"}`))
+	if err != nil || isNote {
+		t.Fatalf("secret test: got isNote=%v err=%v", isNote, err)
+	}
+	if strings.Contains(string(resp), "ledge_ro_supersecret") || !strings.Contains(string(resp), "[REDACTED]") {
+		t.Fatalf("secret not redacted in HandleMessage: %s", string(resp))
+	}
+}

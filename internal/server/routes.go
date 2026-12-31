@@ -33,7 +33,8 @@ func (s *Server) semFor(r *http.Request) chan struct{} {
 		"/admin/sources", "/admin/api-tokens/create", "/admin/api-tokens/revoke", "/admin/diagnostics", "/security", "/security/passkeys/remove", "/logout",
 		"/api/v1/query", "/api/v1/live/tail", "/api/v1/live/poll", "/api/v1/sources", "/api/v1/views", "/api/v1/diagnostics",
 		"/api/v1/errors", "/api/v1/errors/query",
-		"/api/v1/alerts", "/api/v1/alerts/deliveries":
+		"/api/v1/alerts", "/api/v1/alerts/deliveries",
+		"/mcp":
 		return s.semUI
 	default:
 		if strings.HasPrefix(r.URL.Path, "/api/v1/events/") || strings.HasPrefix(r.URL.Path, "/api/v1/errors/") || strings.HasPrefix(r.URL.Path, "/api/v1/alerts/") {
@@ -212,6 +213,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.apiAlertTestPOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/logs":
 		s.otlpIngest(w, r)
+	case r.URL.Path == "/mcp":
+		s.mcpHTTP(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/favicon.ico":
 		s.serveWebAsset(w, r, "favicon.ico", "image/x-icon")
 	case r.Method == http.MethodGet && r.URL.Path == "/favicon.svg":

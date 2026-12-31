@@ -1,29 +1,68 @@
-# Ledge Built-in MCP Server (`ledge mcp`)
+# Ledge Built-in MCP Server (`POST /mcp` & `ledge mcp`)
 
 All examples below use generic synthetic placeholders (`<PUBLIC_HOST>`,
 `<API_READ_TOKEN>`, `<API_OPERATOR_READ_TOKEN>`, `/etc/ledge/read.token`,
 `/etc/ledge/operator-read.token`, `src_demo_api`, `err_0123456789abcdef`). Keep
 real tokens, hostnames, and deployment configuration outside version control.
 
-Ledge ships a built-in, zero-dependency **Model Context Protocol (MCP)** stdio
-server directly inside both the full `ledge` binary (`./cmd/ledge`) and the
-portable pure-Go CLI binary (`./cmd/ledge-cli`, `CGO_ENABLED=0`).
+Ledge ships a built-in, zero-dependency **Model Context Protocol (MCP)** server
+in two transports:
 
-AI coding assistants and MCP hosts launch `ledge mcp` as a local stdio process.
-The server speaks newline-delimited JSON-RPC 2.0 over `stdin`/`stdout`
-(protocol versions `2025-03-26` and `2024-11-05`), keeps all diagnostic output
-strictly on `stderr`, and proxies every tool call over Ledge's authenticated
-`/api/v1/*` JSON API ([docs/API.md](API.md), [docs/ERRORS.md](ERRORS.md)).
+1. **Remote Streamable HTTP (`POST /mcp`)** built directly into `ledge serve`:
+   stateless MCP Streamable HTTP (`2025-03-26` and `2024-11-05`) authenticated
+   with `Authorization: Bearer <API_READ_TOKEN>` for remote MCP hosts and web
+   agent platforms.
+2. **Local stdio (`ledge mcp`)** inside both the full `ledge` binary
+   (`./cmd/ledge`) and the portable pure-Go CLI binary (`./cmd/ledge-cli`,
+   `CGO_ENABLED=0`), speaking newline-delimited JSON-RPC 2.0 over
+   `stdin`/`stdout` (with diagnostics strictly on `stderr`) and proxying every
+   tool call over Ledge's authenticated `/api/v1/*` JSON API
+   ([docs/API.md](API.md), [docs/ERRORS.md](ERRORS.md)).
 
 ---
 
 ## Security Model & Defaults
 
-`ledge mcp` reuses the exact same hardened connection and credential controls
-as the headless CLI ([docs/CLI.md](CLI.md)):
+Both `POST /mcp` and `ledge mcp` enforce the same least-privilege, read-only-by-default
+controls:
 
 - **Read-only by default**: Only the 9 read-only investigation tools are
-  registered unless `--allow-triage` is explicitly passed.
+  registered unless explicitly opted in (`-mcp-allow-triage` on `ledge serve`,
+  or `--allow-triage` on `ledge mcp`).
+- **Least-privilege scopes**:
+  - A `read`-scoped API token (`ledge_ro_...`) works for all log search, event,
+    context, tail, source, view, and error-inspection tools.
+  - `ledge_get_diagnostics` and opt-in `ledge_update_error_status` require an
+    `operator_read`-scoped API token; calling them with a `read` token returns a
+    clear tool error (`isError: true`) without terminating the MCP session.
+  - Write source tokens are always rejected with `401 unauthorized`.
+- **Workspace isolation & secret redaction**: Every query, event lookup,
+  cursor, source, view, and error issue is strictly bound to the token's
+  `workspace_id`, and the configured read API token is scrubbed from all
+  responses and error messages.
+
+### Streamable HTTP (`POST /mcp`) Controls
+
+- **Stateless POST-only transport**: `POST /mcp` returns `200 OK`
+  (`application/json; charset=utf-8`) for JSON-RPC requests/errors and
+  `202 Accepted` (empty body) for JSON-RPC notifications such as
+  `notifications/initialized`. `GET`, `DELETE`, and other methods return
+  `405 Method Not Allowed` with `Allow: POST`.
+- **Auth, rate limits, and bounds**: Reuses Ledge's `/api/v1/*` Bearer
+  authentication, per-token rate limiter (`20 req/s`, burst `40`, returning
+  `429` with `Retry-After`), `64 KiB` request body cap (`413`), `2 MiB`
+  response size cap, `Content-Type: application/json` enforcement (`415`), and
+  no-store security headers.
+- **Cross-origin / DNS-rebinding protection**: `Host` must match `-origin`,
+  query strings are rejected (`400`), and any browser request carrying an
+  `Origin` header that does not match `-origin` is rejected (`403`). Server-to-server
+  MCP clients omit `Origin` and authenticate with `Authorization: Bearer`.
+
+### Local Stdio (`ledge mcp`) Controls
+
+`ledge mcp` reuses the hardened connection and credential controls of the
+headless CLI ([docs/CLI.md](CLI.md)):
+
 - **No plaintext `--token` flag**: Provide credentials via `--token-file`
   (mode `0600`), `LEDGE_TOKEN_FILE`, `LEDGE_READ_TOKEN`, or `token_file` in a
   `0600` `~/.config/ledge/cli.json`.
@@ -37,14 +76,6 @@ as the headless CLI ([docs/CLI.md](CLI.md)):
   (`127.0.0.1` or `[::1]`) with an explicit port, HTTP redirects are never
   followed, responses are capped at `2 MiB`, and incoming JSON-RPC frames on
   `stdin` are bounded to `1 MiB`.
-- **Strict secret redaction**: The configured read API token is scrubbed from
-  all error messages emitted on `stdout` or `stderr`.
-- **Least-privilege scopes**:
-  - A `read`-scoped API token (`ledge_ro_...`) works for all log search, event,
-    context, tail, source, view, and error-inspection tools.
-  - `ledge_get_diagnostics` and opt-in `ledge_update_error_status` require an
-    `operator_read`-scoped API token; calling them with a `read` token returns a
-    clear tool error (`isError: true`) without terminating the MCP session.
 
 ---
 
@@ -67,19 +98,65 @@ as the headless CLI ([docs/CLI.md](CLI.md)):
 All 9 read-only tools advertise MCP annotations:
 `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
 
-### Opt-In Triage Tool (`--allow-triage`)
+### Opt-In Triage Tool (`-mcp-allow-triage` / `--allow-triage`)
 
 | Tool Name | Ledge API Endpoint | Description |
 | --- | --- | --- |
-| `ledge_update_error_status` | `POST /api/v1/errors/{id}/status` | Update a grouped error issue's status (`issue_id`: `err_<16-hex>`, `status`: `open\|resolved\|ignored`). Requires both `--allow-triage` and an `operator_read`-scoped token. |
+| `ledge_update_error_status` | `POST /api/v1/errors/{id}/status` | Update a grouped error issue's status (`issue_id`: `err_<16-hex>`, `status`: `open\|resolved\|ignored`). Requires both `-mcp-allow-triage` (HTTP) or `--allow-triage` (stdio) and an `operator_read`-scoped token. |
 
-When `--allow-triage` is omitted (`false`), `ledge_update_error_status` is **not**
+When triage opt-in is omitted (`false`), `ledge_update_error_status` is **not**
 advertised in `tools/list`, and calling it fails with an explicit JSON-RPC
 `-32602` disabled-tool error.
 
 ---
 
-## Host Configuration Examples
+## Remote Streamable HTTP Setup (`POST /mcp`)
+
+No extra server flags are needed for read-only MCP access: `ledge serve` serves
+Streamable HTTP MCP at `https://<PUBLIC_HOST>/mcp` automatically (behind your
+existing TLS termination or `-tls-cert`/`-tls-key`). Pass `-mcp-allow-triage`
+to `ledge serve` only if you want to opt in to `ledge_update_error_status`.
+
+1. Mint a read-only API token (`ledge_ro_...`, scope `read` or `operator_read`)
+   in Ledge at `/admin/sources`.
+2. In your remote MCP host (for example, a platform supporting Custom Remote
+   HTTPS MCP servers):
+   - **Endpoint URL**: `https://<PUBLIC_HOST>/mcp`
+   - **Auth mode**: `Bearer` (`Authorization: Bearer <API_READ_TOKEN>`)
+   - Discover tools (`tools/list`) and set your preferred per-tool approval
+     policies.
+
+### Remote HTTP Verification (`curl`)
+
+```bash
+# 1. Initialize handshake:
+curl -sS -X POST "https://<PUBLIC_HOST>/mcp" \
+  -H "Authorization: Bearer <API_READ_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-03-26" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"0.1.0"}}}'
+
+# 2. Initialized notification (returns HTTP 202 Accepted):
+curl -sS -i -X POST "https://<PUBLIC_HOST>/mcp" \
+  -H "Authorization: Bearer <API_READ_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-03-26" \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+# 3. Discover tools:
+curl -sS -X POST "https://<PUBLIC_HOST>/mcp" \
+  -H "Authorization: Bearer <API_READ_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-03-26" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+```
+
+---
+
+## Local Stdio Host Configuration Examples (`ledge mcp`)
 
 First store your read-only API token in a private `0600` file outside any Git
 repository:

@@ -26,6 +26,7 @@ func TestServeFlagCompatibility(t *testing.T) {
 		"-listen", "127.0.0.1:9797",
 		"-retention-interval", "2m",
 		"-checkpoint-interval", "10s",
+		"-mcp-allow-triage",
 	}
 
 	// Bare server flags (legacy) and `ledge serve [flags]` must parse identically.

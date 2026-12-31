@@ -73,11 +73,8 @@ func (s *Server) investigateGET(w http.ResponseWriter, r *http.Request) {
 		s.writeSessionErr(w, r, err)
 		return
 	}
-	v := s.blankView(r, sess)
-	if len(v.Sources) == 0 {
-		v.Status = "No sources yet"
-	}
-	s.render(w, r, "page", v, http.StatusOK)
+	v := s.initialView(r, sess)
+	s.renderInitialPage(w, r, v)
 }
 
 func (s *Server) searchPOST(w http.ResponseWriter, r *http.Request) {
@@ -92,8 +89,8 @@ func (s *Server) searchPOST(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case f.Intent == "clear":
-		v := s.blankView(r, sess)
-		s.render(w, r, "page", v, http.StatusOK)
+		v := s.initialView(r, sess)
+		s.renderInitialPage(w, r, v)
 		return
 	case f.Intent == "add_term":
 		if len(f.Terms) < model.MaxTerms {
@@ -205,6 +202,16 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, sess sqlite.S
 		s.writeQueryError(w, r, sess, f, err)
 		return
 	}
+	var tailCur sqlite.LiveCursor
+	var tailAsOf int64
+	var hasTail bool
+	if f.Cursor == "" && (f.Preset != "custom" || f.Origin != "") {
+		tailAsOf = s.now().UTC().UnixMicro()
+		if cur, _, terr := s.store.LiveTail(r.Context(), scopeFor(sess)); terr == nil {
+			tailCur = cur
+			hasTail = true
+		}
+	}
 	page, err := s.store.ReadPage(r.Context(), scopeFor(sess), q)
 	if err != nil {
 		if errors.Is(err, sqlite.ErrCursorExpired) {
@@ -231,6 +238,12 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, sess sqlite.S
 	v.NextCursor = page.Next
 	v.PageCursor = f.Cursor
 	v.CLICommand = buildCLICommand(q)
+	if hasTail {
+		v.LiveReceived = strconv.FormatInt(tailCur.ReceivedAt, 10)
+		v.LiveIngest = strconv.FormatInt(tailCur.IngestID, 10)
+		v.LiveAsOf = strconv.FormatInt(tailAsOf, 10)
+		v.LiveEligible = f.Preset != "custom"
+	}
 	if hist, herr := s.store.Histogram(r.Context(), scopeFor(sess), q, defaultHistogramCount); herr == nil {
 		v.Histogram = buildHistogramView(hist)
 	} else if errors.Is(herr, sqlite.ErrTooBroad) || errors.Is(herr, sqlite.ErrQueryTimeout) {
@@ -510,6 +523,56 @@ func (s *Server) openView(w http.ResponseWriter, r *http.Request, sess sqlite.Se
 	f.Q = ""
 	f.QHash = ""
 	s.runSearch(w, r, sess, f)
+}
+
+func (s *Server) initialView(r *http.Request, sess sqlite.Session) view {
+	v := s.blankView(r, sess)
+	v.SuppressResults = false
+	v.LiveEligible = true
+	tailAsOf := s.now().UTC().UnixMicro()
+	if cur, _, terr := s.store.LiveTail(r.Context(), scopeFor(sess)); terr == nil {
+		v.LiveReceived = strconv.FormatInt(cur.ReceivedAt, 10)
+		v.LiveIngest = strconv.FormatInt(cur.IngestID, 10)
+		v.LiveAsOf = strconv.FormatInt(tailAsOf, 10)
+	}
+	if len(v.Sources) == 0 {
+		v.NoEvents = true
+		v.Status = "No sources yet"
+		return v
+	}
+	page, err := s.store.ReadPage(r.Context(), scopeFor(sess), v.Query)
+	if err != nil {
+		switch {
+		case errors.Is(err, sqlite.ErrTooBroad):
+			v.Status = copyTooBroad
+			v.Code = "query_too_broad"
+		case errors.Is(err, sqlite.ErrQueryTimeout):
+			v.Status = copyTimeout
+			v.Code = "query_timeout"
+		default:
+			v.Status = copyReady
+		}
+		return v
+	}
+	v.Rows = page.Rows
+	v.NextCursor = page.Next
+	v.CLICommand = buildCLICommand(v.Query)
+	if hist, herr := s.store.Histogram(r.Context(), scopeFor(sess), v.Query, defaultHistogramCount); herr == nil {
+		v.Histogram = buildHistogramView(hist)
+	} else if errors.Is(herr, sqlite.ErrTooBroad) || errors.Is(herr, sqlite.ErrQueryTimeout) {
+		v.Histogram = &histogramView{Omitted: true}
+	}
+	v.Status = copyResults
+	v.Code = "results"
+	if len(page.Rows) == 0 {
+		if has, herr := s.store.HasRetainedLogs(r.Context(), sess.WorkspaceID); herr == nil && !has {
+			v.NoEvents = true
+			v.Status = copyNoEvents
+		} else {
+			v.Status = copyNoMatches
+		}
+	}
+	return v
 }
 
 func (s *Server) blankView(r *http.Request, sess sqlite.Session) view {

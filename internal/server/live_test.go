@@ -54,6 +54,15 @@ func TestLiveNoJSRefresh(t *testing.T) {
 	if !strings.Contains(page, `id="btn-refresh"`) {
 		t.Fatal("missing refresh control")
 	}
+	if strings.Contains(page, `id="btn-live-start"`) || strings.Contains(page, `id="live-panel"`) {
+		t.Fatal("separate live tail panel/start button should not be rendered")
+	}
+	if !strings.Contains(page, `id="results-rows"`) || !strings.Contains(page, "synthetic refresh row") {
+		t.Fatal("initial main view should render default recent rows in #results-rows")
+	}
+	if !strings.Contains(page, `data-live-eligible="1"`) {
+		t.Fatal("initial main view should be marked live-eligible")
+	}
 	if strings.Contains(page, "hx-trigger") {
 		t.Fatal("initial page polls without a live start")
 	}
@@ -339,5 +348,112 @@ func TestLiveMinIntervalAndInFlight(t *testing.T) {
 	}
 	if okN.Load() != 1 || limited.Load() != 15 {
 		t.Fatalf("in flight ok=%d limited=%d done=%d", okN.Load(), limited.Load(), done.Load())
+	}
+}
+
+func TestLiveStartHintCursorAndEligibility(t *testing.T) {
+	store, ts, readTok, _, _ := newTestApp(t)
+	origin := "http://" + ts.Listener.Addr().String()
+	S := time.Date(2026, 6, 15, 12, 0, 30, 0, time.UTC)
+	store.SetClock(func() time.Time { return S })
+	scope := model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_demo_api"}
+	if _, err := store.Commit(context.Background(), scope, oneEvent(t, 101, S.Add(-5*time.Second), "synthetic initial row", `{"k":1}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	client, csrf := login(t, ts, readTok)
+
+	// 1. Relative search returns data-live-eligible="1", data-paged="0", and live cursor attributes.
+	rel := url.Values{
+		"csrf": {csrf}, "source": {"src_demo_api"}, "preset": {"15m"},
+		"severity": {"1"}, "intent": {"search"}, "generation": {"2"}, "sequence": {"2"},
+	}
+	code, _, body := postForm(t, client, origin, "/investigate/search", rel, true)
+	if code != http.StatusOK {
+		t.Fatalf("relative search %d %s", code, body)
+	}
+	text := string(body)
+	if !strings.Contains(text, `data-live-eligible="1"`) || !strings.Contains(text, `data-paged="0"`) {
+		t.Fatalf("relative search missing live eligibility attrs:\n%s", text)
+	}
+	recvRe := regexp.MustCompile(`data-live-received="([0-9]+)"`)
+	idRe := regexp.MustCompile(`data-live-id="([0-9]+)"`)
+	rm, im := recvRe.FindStringSubmatch(text), idRe.FindStringSubmatch(text)
+	if rm == nil || im == nil || rm[1] == "0" || im[1] == "0" {
+		t.Fatalf("missing live cursor attrs in relative search:\n%s", text)
+	}
+
+	// 2. Commit a new event AFTER the search render, BEFORE live start.
+	// Passing the search's cursor hint to intent=start preserves the hint so no event is missed.
+	if _, err := store.Commit(context.Background(), scope, oneEvent(t, 102, S, "synthetic between render and start", `{"k":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	code, hdr, body := postForm(t, client, origin, "/investigate/live", liveVals(csrf, "hintclient1", "start", rm[1], im[1]), true)
+	if code != http.StatusOK {
+		t.Fatalf("hint start %d %s", code, body)
+	}
+	if hdr.Get("X-Live-Cursor-Received") != rm[1] || hdr.Get("X-Live-Cursor-Id") != im[1] {
+		t.Fatalf("hint cursor not preserved: got (%s,%s) want (%s,%s)", hdr.Get("X-Live-Cursor-Received"), hdr.Get("X-Live-Cursor-Id"), rm[1], im[1])
+	}
+	code, _, body = postForm(t, client, origin, "/investigate/live", liveVals(csrf, "hintclient1", "poll", rm[1], im[1]), true)
+	if code != http.StatusOK || !strings.Contains(string(body), "synthetic between render and start") {
+		t.Fatalf("poll after hint start missed in-between event: %d %s", code, body)
+	}
+
+	// 3. Stale hint (>30s old) is clamped safely to current LiveTail.
+	store.SetClock(func() time.Time { return S.Add(45 * time.Second) })
+	code, hdr, _ = postForm(t, client, origin, "/investigate/live", liveVals(csrf, "hintclient2", "start", rm[1], im[1]), true)
+	if code != http.StatusOK {
+		t.Fatalf("stale hint start %d", code)
+	}
+	if hdr.Get("X-Live-Cursor-Id") == im[1] {
+		t.Fatalf("stale hint cursor should have clamped to current tail, still got %s", im[1])
+	}
+
+	// 4. Custom time range search returns data-live-eligible="0".
+	store.SetClock(func() time.Time { return S })
+	cust := url.Values{
+		"csrf": {csrf}, "source": {"src_demo_api"}, "preset": {"custom"},
+		"from":     {S.Add(-15 * time.Minute).Format(time.RFC3339Nano)},
+		"to":       {S.Add(time.Second).Format(time.RFC3339Nano)},
+		"severity": {"1"}, "intent": {"search"}, "generation": {"3"}, "sequence": {"3"},
+	}
+	code, _, body = postForm(t, client, origin, "/investigate/search", cust, true)
+	if code != http.StatusOK || !strings.Contains(string(body), `data-live-eligible="0"`) {
+		t.Fatalf("custom search should not be live-eligible: %d %s", code, body)
+	}
+}
+
+func TestInitialPageOverflowShowsGuidanceNotZeroMatches(t *testing.T) {
+	store, ts, readTok, _, _ := newTestApp(t)
+	origin := "http://" + ts.Listener.Addr().String()
+	S := time.Date(2026, 6, 15, 12, 0, 30, 0, time.UTC)
+	store.SetClock(func() time.Time { return S })
+	scope := model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_demo_api"}
+
+	// Seed rows whose escaped HTML exceeds the 2 MiB boundedWriter cap.
+	escapedMsg := strings.Repeat("<&", 2048)
+	for i := 0; i < 150; i++ {
+		if _, err := store.Commit(context.Background(), scope, oneEvent(t, 500+i, S.Add(-time.Duration(i+1)*time.Second), escapedMsg, `{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	client, _ := login(t, ts, readTok)
+	resp, err := client.Get(origin + "/investigate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /investigate overflow fallback status = %d, want 200", resp.StatusCode)
+	}
+	page := string(raw)
+	if !strings.Contains(page, copyTooBroad) {
+		t.Fatalf("GET /investigate overflow fallback missing guidance copy %q", copyTooBroad)
+	}
+	if strings.Contains(page, copyNoMatches) {
+		t.Fatalf("GET /investigate overflow fallback must not claim %q", copyNoMatches)
 	}
 }

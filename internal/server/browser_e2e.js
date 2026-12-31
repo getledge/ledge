@@ -1026,10 +1026,19 @@ async function main() {
     if (second.status !== 303) throw new Error('second login status ' + second.status);
     await clickId(send, session, 'btn-search');
     await waitFn(send, session, `(() => {
-      const el = document.getElementById('status');
-      if (!el || !el.isConnected) return '';
-      const link = el.querySelector('a');
-      return el.textContent.indexOf('Session expired.') === 0 && link && link.getAttribute('href') === '/login' && link.textContent === 'Sign in' ? 'yes' : '';
+      if (location.pathname !== '/login') return '';
+      const notice = document.getElementById('login-notice');
+      const form = document.querySelector('form[action="/login"]');
+      return notice && notice.textContent.indexOf('Your session expired.') === 0 && form ? 'yes' : '';
+    })()`);
+
+    say('STEP session-expired-refresh');
+    await send('Page.navigate', { url: BASE + '/investigate' }, session);
+    await waitFn(send, session, `(() => {
+      if (location.pathname !== '/login') return '';
+      const notice = document.getElementById('login-notice');
+      const form = document.querySelector('form[action="/login"]');
+      return notice && notice.textContent.indexOf('Your session expired.') === 0 && form ? 'yes' : '';
     })()`);
 
     }

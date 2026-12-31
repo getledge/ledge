@@ -610,15 +610,38 @@ func (s *Server) setupPasskeyGET(w http.ResponseWriter, r *http.Request) {
 
 // ---- Passkey registration (first enrollment or adding backup passkey from /security) ----
 
-func (s *Server) registerPasskeySession(r *http.Request) (sess sqlite.Session, isEnroll bool, ok bool) {
+var errPasskeyNotFresh = errors.New("passkey management requires fresh session")
+
+func (s *Server) registerPasskeySession(r *http.Request) (sess sqlite.Session, isEnroll bool, err error) {
 	if enrollSess, err := s.readStagedOwnerSession(r, sqlite.SessionStagePasskeyEnroll); err == nil {
-		return enrollSess, true, true
+		return enrollSess, true, nil
 	}
 	fullSess, err := s.readSession(r)
-	if err != nil || fullSess.Issuer != "owner" || !s.isFreshSession(fullSess) {
-		return sqlite.Session{}, false, false
+	if err != nil {
+		return sqlite.Session{}, false, err
 	}
-	return fullSess, false, true
+	if fullSess.Issuer != "owner" || !s.isFreshSession(fullSess) {
+		return sqlite.Session{}, false, errPasskeyNotFresh
+	}
+	return fullSess, false, nil
+}
+
+func (s *Server) writeRegisterPasskeySessionErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, sqlite.ErrUnauthorized) {
+		s.diag.authDenied.Add(1)
+		s.setNoticeCookie(w, noticeSessionExpired)
+		writePasskeyJSON(w, http.StatusUnauthorized, map[string]string{
+			"error":    "Your session expired. Please sign in again.",
+			"redirect": "/login",
+		})
+		return
+	}
+	if errors.Is(err, errPasskeyNotFresh) {
+		writePasskeyErr(w, http.StatusForbidden, "Sign out and sign in again, then add the passkey within 10 minutes.")
+		return
+	}
+	w.Header().Set("Retry-After", "5")
+	writePasskeyErr(w, http.StatusServiceUnavailable, "Service busy. Try again.")
 }
 
 func (s *Server) passkeyRegisterBeginPOST(w http.ResponseWriter, r *http.Request) {
@@ -626,9 +649,9 @@ func (s *Server) passkeyRegisterBeginPOST(w http.ResponseWriter, r *http.Request
 		writePasskeyErr(w, http.StatusNotFound, "Passkeys are not available on this server address.")
 		return
 	}
-	sess, _, ok := s.registerPasskeySession(r)
-	if !ok {
-		writePasskeyErr(w, http.StatusForbidden, "Sign out and sign in again, then add the passkey within 10 minutes.")
+	sess, _, err := s.registerPasskeySession(r)
+	if err != nil {
+		s.writeRegisterPasskeySessionErr(w, err)
 		return
 	}
 	if !s.verifyPasskeyPost(w, r, sess.CSRF) {
@@ -665,9 +688,9 @@ func (s *Server) passkeyRegisterFinishPOST(w http.ResponseWriter, r *http.Reques
 		writePasskeyErr(w, http.StatusNotFound, "Passkeys are not available on this server address.")
 		return
 	}
-	sess, isEnroll, ok := s.registerPasskeySession(r)
-	if !ok {
-		writePasskeyErr(w, http.StatusForbidden, "Sign out and sign in again, then add the passkey within 10 minutes.")
+	sess, isEnroll, err := s.registerPasskeySession(r)
+	if err != nil {
+		s.writeRegisterPasskeySessionErr(w, err)
 		return
 	}
 	if !s.verifyPasskeyPost(w, r, sess.CSRF) {

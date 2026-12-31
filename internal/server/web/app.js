@@ -372,6 +372,15 @@ enableButtons();
 focusStatus(st);
 }
 
+function redirectToLogin(){
+if(typeof location==="undefined"||!location)return;
+if(typeof location.replace==="function"){
+location.replace("/login");
+}else{
+location.href="/login";
+}
+}
+
 function onAuthFail(){
 if(!authed)return;
 authed=false;
@@ -389,6 +398,7 @@ a.textContent="Sign in";
 st.appendChild(a);
 focusStatus(st);
 }
+redirectToLogin();
 }
 
 function onErr(e){
@@ -479,6 +489,14 @@ if(d.requestConfig.parameters.origin)origin=d.requestConfig.parameters.origin;
 reqMeta.set(d.xhr,{kind:kind,sel:sel,origin:origin,gen:gen,seq:seq,auto:fIntent==="auto_search"});
 if(pendingAbort)try{pendingAbort.abort();}catch(err){}
 pendingAbort=d.xhr;
+});
+
+htmx.on("htmx:beforeOnLoad",function(e){
+var xhr=e&&e.detail&&e.detail.xhr;
+if(xhr&&(xhr.status===401||xhr.status===403)){
+onAuthFail();
+if(e.preventDefault)e.preventDefault();
+}
 });
 
 htmx.on("htmx:beforeSwap",function(e){

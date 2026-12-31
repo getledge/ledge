@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/scott/ledge/internal/model"
@@ -15,10 +17,13 @@ import (
 )
 
 const (
-	sessionCookie     = "ledge_session"
-	hostSessionCookie = "__Host-ledge_session"
-	sessionTTL        = 15 * time.Minute
-	ownerSessionTTL   = 12 * time.Hour
+	sessionCookie        = "ledge_session"
+	hostSessionCookie    = "__Host-ledge_session"
+	noticeCookie         = "ledge_notice"
+	hostNoticeCookie     = "__Host-ledge_notice"
+	noticeSessionExpired = "session_expired"
+	sessionTTL           = 15 * time.Minute
+	ownerSessionTTL      = 12 * time.Hour
 )
 
 func (s *Server) sessionIssuerAllowed(issuer string) bool {
@@ -37,6 +42,102 @@ func (s *Server) sessionCookieName() string {
 		return hostSessionCookie
 	}
 	return sessionCookie
+}
+
+func (s *Server) noticeCookieName() string {
+	if s.isHTTPS {
+		return hostNoticeCookie
+	}
+	return noticeCookie
+}
+
+func (s *Server) setNoticeCookie(w http.ResponseWriter, val string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     s.noticeCookieName(),
+		Value:    val,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isHTTPS,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   60,
+	})
+}
+
+func (s *Server) clearNoticeCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     s.noticeCookieName(),
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isHTTPS,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
+}
+
+func (s *Server) consumeNoticeCookie(w http.ResponseWriter, r *http.Request) string {
+	c, err := uniqueCookie(r, s.noticeCookieName())
+	if err != nil {
+		return ""
+	}
+	s.clearNoticeCookie(w)
+	switch c.Value {
+	case noticeSessionExpired:
+		return "Your session expired. Please sign in again."
+	default:
+		return ""
+	}
+}
+
+func acceptsHTML(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	accept := r.Header.Get("Accept")
+	htmlQ := -1.0
+	jsonQ := -1.0
+	for _, part := range strings.Split(accept, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		mediaType := part
+		q := 1.0
+		if semi := strings.IndexByte(part, ';'); semi >= 0 {
+			mediaType = strings.TrimSpace(part[:semi])
+			for _, p := range strings.Split(part[semi+1:], ";") {
+				p = strings.TrimSpace(p)
+				if strings.HasPrefix(p, "q=") || strings.HasPrefix(p, "Q=") {
+					if v, err := strconv.ParseFloat(strings.TrimSpace(p[2:]), 64); err == nil && v >= 0 && v <= 1 {
+						q = v
+					} else {
+						q = 0
+					}
+				}
+			}
+		}
+		switch strings.ToLower(mediaType) {
+		case "text/html", "application/xhtml+xml":
+			if q > htmlQ {
+				htmlQ = q
+			}
+		case "application/json":
+			if q > jsonQ {
+				jsonQ = q
+			}
+		}
+	}
+	if htmlQ > 0 {
+		return htmlQ >= jsonQ
+	}
+	if jsonQ > 0 {
+		return false
+	}
+	return r.Header.Get("Sec-Fetch-Mode") == "navigate" || r.Header.Get("Sec-Fetch-Dest") == "document"
+}
+
+func isJSONSessionEndpoint(r *http.Request) bool {
+	return r != nil && r.URL.Path == "/admin/diagnostics"
 }
 
 func (s *Server) oidcStateCookieName() string {
@@ -90,6 +191,24 @@ func (s *Server) writeSessionErr(w http.ResponseWriter, r *http.Request, err err
 	switch {
 	case errors.Is(err, sqlite.ErrUnauthorized):
 		s.diag.authDenied.Add(1)
+		if r != nil && !isJSONSessionEndpoint(r) {
+			w.Header().Set("Vary", "HX-Request, Accept")
+			if r.Header.Get("HX-Request") == "true" {
+				if r.URL.Path != "/logout" {
+					s.setNoticeCookie(w, noticeSessionExpired)
+				}
+				w.Header().Set("HX-Redirect", "/login")
+				safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
+				return
+			}
+			if acceptsHTML(r) {
+				if r.URL.Path != "/logout" {
+					s.setNoticeCookie(w, noticeSessionExpired)
+				}
+				http.Redirect(w, r, "/login", http.StatusSeeOther)
+				return
+			}
+		}
 		safeError(w, http.StatusUnauthorized, "unauthenticated", "Authentication required", false)
 	case errors.Is(err, sqlite.ErrQueryTimeout):
 		if r != nil && (r.URL.Path == "/investigate/search" || r.URL.Path == "/investigate/detail" || r.URL.Path == "/investigate/context") {

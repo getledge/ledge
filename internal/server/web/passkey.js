@@ -63,7 +63,11 @@
       return res.json().catch(function () {
         return { error: 'Something went wrong. Try again.' };
       }).then(function (j) {
-        if (!res.ok) throw new Error(j.error || 'Something went wrong. Try again.');
+        if (res.status === 401 && j && typeof j.redirect === 'string' && j.redirect.charAt(0) === '/' && j.redirect.charAt(1) !== '/') {
+          window.location.replace(j.redirect);
+          return new Promise(function () {});
+        }
+        if (!res.ok) throw new Error((j && typeof j.error === 'string' && j.error) || 'Something went wrong. Try again.');
         return j;
       });
     });

@@ -34,6 +34,7 @@ type cliConfig struct {
 	tlsKey             string
 	trustTLSProxy      bool
 	ownerAuth          bool
+	mcpAllowTriage     bool
 	oidcIssuer         string
 	oidcClientID       string
 	oidcSecretFile     string
@@ -364,6 +365,7 @@ func parseServeFlags(args []string, errHandling flag.ErrorHandling) (cliConfig, 
 	fs.StringVar(&cfg.tlsKey, "tls-key", "", "TLS private key file path")
 	fs.BoolVar(&cfg.trustTLSProxy, "trust-tls-proxy", false, "trust local loopback reverse proxy for TLS termination (requires loopback -listen, https -origin, and -owner-auth or OIDC)")
 	fs.BoolVar(&cfg.ownerAuth, "owner-auth", false, "enable built-in owner password + WebAuthn passkey 2FA sign-in")
+	fs.BoolVar(&cfg.mcpAllowTriage, "mcp-allow-triage", false, "opt-in: enable ledge_update_error_status mutation tool on POST /mcp (still requires operator_read token)")
 	fs.StringVar(&cfg.oidcIssuer, "oidc-issuer", "", "OIDC issuer https URL")
 	fs.StringVar(&cfg.oidcClientID, "oidc-client-id", "", "OIDC client ID")
 	fs.StringVar(&cfg.oidcSecretFile, "oidc-client-secret-file", "", "optional 0600 file containing OIDC client secret")
@@ -449,10 +451,12 @@ func runServe(args []string) {
 	store.StartBackgroundMaintenance()
 
 	srvCfg := server.Config{
-		Origin:        cfg.origin,
-		TLS:           useTLS,
-		TrustTLSProxy: cfg.trustTLSProxy,
-		OwnerAuth:     cfg.ownerAuth,
+		Origin:         cfg.origin,
+		TLS:            useTLS,
+		TrustTLSProxy:  cfg.trustTLSProxy,
+		OwnerAuth:      cfg.ownerAuth,
+		MCPAllowTriage: cfg.mcpAllowTriage,
+		Version:        Version,
 	}
 	if srvCfg.Origin == "" {
 		scheme := "http://"

@@ -37,6 +37,8 @@ type Config struct {
 	TLS             bool
 	TrustTLSProxy   bool
 	OwnerAuth       bool
+	MCPAllowTriage  bool
+	Version         string
 	ReadToken       string
 	WriteToken      string
 	OIDC            *OIDCConfig
@@ -65,6 +67,8 @@ type Server struct {
 	host              string
 	isHTTPS           bool
 	trustTLSProxy     bool
+	mcpAllowTriage    bool
+	version           string
 	oidc              *oidcClient
 	wa                *webauthn.WebAuthn
 	limiter           *rateLimiter
@@ -179,6 +183,8 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 	srv.isHTTPS = isHTTPS
 	srv.trustTLSProxy = cfg.TrustTLSProxy
 	srv.hasOwnerAuth = cfg.OwnerAuth
+	srv.mcpAllowTriage = cfg.MCPAllowTriage
+	srv.version = cfg.Version
 
 	rate := cfg.RateLimitPerSec
 	if rate <= 0 {

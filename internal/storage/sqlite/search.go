@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/getledge/ledge/internal/model"
 	"github.com/mattn/go-sqlite3"
-	"github.com/scott/ledge/internal/model"
 )
 
 const queryTimeout = 3 * time.Second

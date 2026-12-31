@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"io"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 type boundedWriter struct {

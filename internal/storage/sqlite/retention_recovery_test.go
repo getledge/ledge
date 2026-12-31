@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 func mustCommitBatchN(t *testing.T, s *Store, scope model.Scope, batchID string, n int, msgPrefix string, at time.Time) {

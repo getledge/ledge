@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
-	"github.com/scott/ledge/internal/otlp"
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/model"
+	"github.com/getledge/ledge/internal/otlp"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"

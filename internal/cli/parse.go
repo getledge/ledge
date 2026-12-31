@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 type stringSliceFlag []string

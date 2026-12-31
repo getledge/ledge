@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/scott/ledge/internal/emitter"
+	"github.com/getledge/ledge/internal/emitter"
 )
 
 // fakeIngest is a minimal synthetic NATIVE-V1 receiver for the example.

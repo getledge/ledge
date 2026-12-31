@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 type apiErrorIssuesResponse struct {

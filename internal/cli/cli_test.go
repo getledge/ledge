@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/cli"
-	"github.com/scott/ledge/internal/model"
-	"github.com/scott/ledge/internal/server"
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/cli"
+	"github.com/getledge/ledge/internal/model"
+	"github.com/getledge/ledge/internal/server"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 type testEnv struct {

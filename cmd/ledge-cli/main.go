@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"syscall"
 
-	"github.com/scott/ledge/internal/cli"
+	"github.com/getledge/ledge/internal/cli"
 )
 
 // Build metadata injected at link time via:

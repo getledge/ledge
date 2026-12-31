@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 const (

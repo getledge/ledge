@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/scott/ledge/internal/otlp"
+	"github.com/getledge/ledge/internal/otlp"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"

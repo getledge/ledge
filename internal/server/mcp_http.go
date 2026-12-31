@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/scott/ledge/internal/mcp"
-	"github.com/scott/ledge/internal/model"
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/mcp"
+	"github.com/getledge/ledge/internal/model"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 // maxMCPResponseBytes caps a serialized JSON-RPC response on POST /mcp at

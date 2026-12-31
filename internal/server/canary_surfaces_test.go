@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/scott/ledge/internal/model"
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/model"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 func checkCanarySurfaces(t *testing.T, store *sqlite.Store, ts *httptest.Server, readTok, dbPath, canary string, q model.Query) {

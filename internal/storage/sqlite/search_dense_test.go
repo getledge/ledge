@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 // TestDenseWindowSelectiveTerm is the shipped posture: Open, no ANALYZE,

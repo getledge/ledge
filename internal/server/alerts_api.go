@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/scott/ledge/internal/alerts"
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/alerts"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 type apiAlertsListResponse struct {

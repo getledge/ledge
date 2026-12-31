@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 func TestAccessibilityContract(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 func TestResultHTTPBytes(t *testing.T) {

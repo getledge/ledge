@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 // TestCursorPageAfterMinuteOnLargeWorkspace is the no-stats plan for the

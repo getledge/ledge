@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/scott/ledge/internal/emitter"
+	"github.com/getledge/ledge/internal/emitter"
 )
 
 func main() {

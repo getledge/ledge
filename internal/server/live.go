@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/model"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 const (

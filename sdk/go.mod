@@ -1,3 +1,3 @@
-module github.com/scott/ledge/sdk
+module getledge.dev/sdk
 
 go 1.22

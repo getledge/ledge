@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 // envelopeBytes is the fixed JSON overhead of {"version":1,"batch_id":"<uuidv4>","events":[...]}.

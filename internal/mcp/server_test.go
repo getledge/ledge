@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/mcp"
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/mcp"
+	"github.com/getledge/ledge/internal/model"
 )
 
 type fakeBackend struct {

@@ -1041,13 +1041,12 @@ async function main() {
       redirect: 'manual'
     });
     if (second.status !== 303) throw new Error('second login status ' + second.status);
-    const alreadyExpired = await ev(send, session, `(() => {
-      const el = document.getElementById('status');
-      return el && el.textContent.indexOf('Session expired.') === 0 ? 'yes' : '';
+    await ev(send, session, `(() => {
+      if (location.pathname === '/login') return 'redirected';
+      const btn = document.getElementById('btn-search');
+      if (btn) btn.click();
+      return 'clicked';
     })()`);
-    if (!alreadyExpired) {
-      await clickId(send, session, 'btn-search');
-    }
     await waitFn(send, session, `(() => {
       if (location.pathname !== '/login') return '';
       const notice = document.getElementById('login-notice');

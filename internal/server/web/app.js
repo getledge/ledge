@@ -855,17 +855,14 @@ if(!dr)return false;
 return !!(dr.innerHTML&&String(dr.innerHTML).trim())||!!(dr.children&&dr.children.length>0);
 }
 function isMainLiveEligible(){
+var presetEl=doc.getElementById("time-select");
+var pv=presetEl?String(presetEl.value||""):"";
+if(pv==="custom")return false;
 var region=resultsEl();
 if(region&&region.getAttribute){
 if(region.getAttribute("data-paged")==="1")return false;
-if(region.getAttribute("data-live-eligible")==="0"){
-var presetEl=doc.getElementById("time-select");
-var pv=presetEl?String(presetEl.value||""):"";
-if(pv==="custom"||pv==="")return false;
+if(region.getAttribute("data-live-eligible")==="0"&&pv==="")return false;
 }
-}
-var presetEl2=doc.getElementById("time-select");
-if(presetEl2&&String(presetEl2.value||"")==="custom")return false;
 return true;
 }
 function applyRegionCursor(){
@@ -993,17 +990,17 @@ livePausedBySearch=false;
 var form=doc.getElementById("live-form");
 if(!form||!authed)return;
 freezeLiveFilters();
-if(liveHold==="user"){
-applyRegionCursor();
-syncLiveUI();
-return;
-}
 if(!isMainLiveEligible()){
 liveWant=false;
 liveHold="historical";
 unmountTrigger();
 setLiveStatus("Live: Paused (historical)","paused");
 syncLiveButtons();
+return;
+}
+if(liveHold==="user"){
+applyRegionCursor();
+syncLiveUI();
 return;
 }
 applyRegionCursor();
@@ -1035,7 +1032,20 @@ setLiveStatus("Live: Paused","paused");
 syncLiveButtons();
 }
 function resumeLiveFromDetail(){
-if(liveHold!=="detail"||!liveWant)return;
+if(liveHold!=="detail")return;
+if(!isMainLiveEligible()){
+liveWant=false;
+liveHold="historical";
+setLiveStatus("Live: Paused (historical)","paused");
+syncLiveButtons();
+return;
+}
+if(!liveStarted){
+liveHold="";
+startLive(true);
+return;
+}
+if(!liveWant)return;
 if(hiddenHeld()){liveHold="hidden";return;}
 if(scrollHeld()){liveHold="scroll";syncLiveButtons();return;}
 liveHold="";
@@ -1286,7 +1296,7 @@ syncLiveButtons();
 }
 function resumeLive(t){
 if(t&&t.disabled)return;
-if(liveHold==="historical"){
+if(liveHold==="historical"||!isMainLiveEligible()){
 var presetEl=doc.getElementById("time-select");
 if(presetEl&&presetEl.value==="custom")presetEl.value="15m";
 liveHold="";
@@ -1520,6 +1530,7 @@ var form=doc.getElementById("live-form");
 var host=doc.getElementById("live-transport");
 if(!form||!host)return;
 if(detailHeld()){
+liveWant=isMainLiveEligible();
 liveHold="detail";
 setLiveStatus("Live: Paused","paused");
 syncLiveButtons();

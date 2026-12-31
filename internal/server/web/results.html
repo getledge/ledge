@@ -165,7 +165,11 @@
 {{if .Window}}<span class="meta-muted">{{.Window}}</span>{{end}}
 </div>
 {{if not .Rows}}
-{{if .NoEvents}}
+{{if or (eq .Code "query_too_broad") (eq .Code "query_timeout")}}
+<div id="results-empty" class="empty-state">
+<p>{{.Status}}</p>
+</div>
+{{else if .NoEvents}}
 <div id="results-empty" class="empty-state">
 <p>No events in this window</p>
 {{if and .SourcesOK (not .Sources) .IsOperator}}<p><a href="/admin/sources">Register source</a></p>{{end}}

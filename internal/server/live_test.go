@@ -423,3 +423,37 @@ func TestLiveStartHintCursorAndEligibility(t *testing.T) {
 		t.Fatalf("custom search should not be live-eligible: %d %s", code, body)
 	}
 }
+
+func TestInitialPageOverflowShowsGuidanceNotZeroMatches(t *testing.T) {
+	store, ts, readTok, _, _ := newTestApp(t)
+	origin := "http://" + ts.Listener.Addr().String()
+	S := time.Date(2026, 6, 15, 12, 0, 30, 0, time.UTC)
+	store.SetClock(func() time.Time { return S })
+	scope := model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_demo_api"}
+
+	// Seed rows whose escaped HTML exceeds the 2 MiB boundedWriter cap.
+	escapedMsg := strings.Repeat("<&", 2048)
+	for i := 0; i < 150; i++ {
+		if _, err := store.Commit(context.Background(), scope, oneEvent(t, 500+i, S.Add(-time.Duration(i+1)*time.Second), escapedMsg, `{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	client, _ := login(t, ts, readTok)
+	resp, err := client.Get(origin + "/investigate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /investigate overflow fallback status = %d, want 200", resp.StatusCode)
+	}
+	page := string(raw)
+	if !strings.Contains(page, copyTooBroad) {
+		t.Fatalf("GET /investigate overflow fallback missing guidance copy %q", copyTooBroad)
+	}
+	if strings.Contains(page, copyNoMatches) {
+		t.Fatalf("GET /investigate overflow fallback must not claim %q", copyNoMatches)
+	}
+}

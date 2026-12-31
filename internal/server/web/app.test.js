@@ -808,6 +808,36 @@ test('custom window and older pages pause live as historical and resume returns 
   env.fire('click', env.resume);
   assert.strictEqual(env.timeSelect.value, '15m');
   assert.strictEqual(searchClicks, 1);
+
+  // User pauses live, then navigates to an Older page (data-paged=1):
+  // hold must transition to historical so Resume runs a fresh page-1 search
+  // instead of streaming live rows onto page 2.
+  env.resultsRegion.setAttribute('data-live-eligible', '1');
+  env.resultsRegion.setAttribute('data-paged', '0');
+  env.htmxListeners['htmx:afterSwap']({ detail: { xhr: searchXhr } });
+  assert.ok(env.elements['live-trigger']);
+  env.fire('click', env.pause);
+  assert.strictEqual(env.status.textContent, 'Live: Paused');
+  assert.strictEqual(env.elements['live-trigger'], undefined);
+
+  env.resultsRegion.setAttribute('data-paged', '1');
+  env.resultsRegion.setAttribute('data-live-eligible', '0');
+  const olderXhr = {
+    status: 200,
+    responseURL: 'http://localhost:8080/investigate/search',
+    getResponseHeader(h) {
+      if (h === 'Content-Type') return 'text/html';
+      if (h === 'X-Fragment-Kind') return 'results';
+      return '';
+    }
+  };
+  env.request('/investigate/search', 'search', olderXhr);
+  env.htmxListeners['htmx:afterSwap']({ detail: { xhr: olderXhr } });
+  assert.strictEqual(env.status.textContent, 'Live: Paused (historical)');
+  assert.strictEqual(env.resume.hidden, false);
+  env.fire('click', env.resume);
+  assert.strictEqual(searchClicks, 2);
+  assert.strictEqual(env.elements['live-trigger'], undefined);
 });
 
 test('filter term edits swap only filters-form without touching results or live', () => {

@@ -120,17 +120,7 @@
 <option value="17"{{if eq .Query.MinSeverity 17}} selected{{end}}>ERROR</option>
 <option value="21"{{if eq .Query.MinSeverity 21}} selected{{end}}>FATAL</option>
 </select>
-<div class="exact-sev-group" role="group" aria-label="Exact severities">
-<span class="mini-label">Exact severities (overrides min)</span>
-<div class="sev-checks">
-<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="1"{{if hasSeverity .Query.Severities 1}} checked{{end}}><span>TRACE</span></label>
-<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="5"{{if hasSeverity .Query.Severities 5}} checked{{end}}><span>DEBUG</span></label>
-<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="9"{{if hasSeverity .Query.Severities 9}} checked{{end}}><span>INFO</span></label>
-<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="13"{{if hasSeverity .Query.Severities 13}} checked{{end}}><span>WARN</span></label>
-<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="17"{{if hasSeverity .Query.Severities 17}} checked{{end}}><span>ERROR</span></label>
-<label class="sev-check-pill"><input type="checkbox" name="exact_severity" value="21"{{if hasSeverity .Query.Severities 21}} checked{{end}}><span>FATAL</span></label>
-</div>
-</div>
+{{range .Query.Severities}}<input type="hidden" name="exact_severity" value="{{.}}">{{end}}
 </div>
 <div class="field-group">
 <label class="side-label" for="f-trace-id">Trace ID</label>

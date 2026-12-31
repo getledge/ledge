@@ -164,9 +164,9 @@ var traceEl=doc.getElementById("f-trace-id");
 parts.push("tr="+(traceEl?String(traceEl.value||""):""));
 if(filters.querySelectorAll){
 var exSevs=filters.querySelectorAll("input[name=exact_severity]");
-var checkedSevs=[];
-for(var es=0;es<exSevs.length;es++){if(exSevs[es].checked)checkedSevs.push(exSevs[es].value);}
-parts.push("es="+checkedSevs.join(","));
+var activeSevs=[];
+for(var es=0;es<exSevs.length;es++){if(exSevs[es].value)activeSevs.push(exSevs[es].value);}
+parts.push("es="+activeSevs.join(","));
 var terms=filters.querySelectorAll('input[name="term"]');
 for(var ti=0;ti<terms.length;ti++)parts.push("tm="+String(terms[ti].value||""));
 var exTerms=filters.querySelectorAll('input[name="exclude_term"]');
@@ -288,6 +288,7 @@ clearNamed(f,"source");
 clearNamed(f,"from");
 clearNamed(f,"to");
 clearNamed(f,"severity");
+clearNamed(f,"exact_severity");
 clearNamed(f,"trace_id");
 clearNamed(f,"q");
 clearNamed(f,"q_hash");
@@ -298,8 +299,6 @@ clearNamed(f,"pval");
 clearNamed(f,"view");
 clearNamed(f,"cursor");
 if(f.querySelectorAll){
-var es=f.querySelectorAll('input[name="exact_severity"]');
-for(var e=0;e<es.length;e++)es[e].checked=false;
 var lf=f.querySelectorAll(".live-filter");
 for(var j=lf.length-1;j>=0;j--){
 lf[j].value="";
@@ -882,7 +881,7 @@ var sev=doc.getElementById("severity-select");
 var sevInput=doc.getElementById("live-severity");
 if(sev&&sevInput)sevInput.value=sev.value||"1";
 var exSevs=filters.querySelectorAll("input[name=exact_severity]");
-for(var es=0;es<exSevs.length;es++){if(exSevs[es].checked&&exSevs[es].value)add("exact_severity",exSevs[es].value);}
+for(var es=0;es<exSevs.length;es++){if(exSevs[es].value)add("exact_severity",exSevs[es].value);}
 var qb=doc.getElementById("f-query-bar")||filters.querySelector("input[name=q]");
 var qh=filters.querySelector("input[name=q_hash]");
 if(qb&&qb.value)add("q",qb.value);
@@ -1250,6 +1249,16 @@ if(!name||name==="view")return;
 var tag=t.tagName?String(t.tagName).toUpperCase():"";
 if(tag==="SELECT"){
 if(name==="source"||name==="preset"||name==="severity"){
+if(name==="severity"){
+var f=doc.getElementById("filters");
+if(f&&f.querySelectorAll){
+var ex=f.querySelectorAll("input[name=exact_severity]");
+for(var ei=ex.length-1;ei>=0;ei--){
+ex[ei].value="";
+if(ex[ei].remove)ex[ei].remove();
+}
+}
+}
 clearAutoSearch();
 triggerAutoSearch();
 return;
@@ -1261,11 +1270,6 @@ triggerAutoSearch();
 }
 return;
 }
-return;
-}
-if(name==="exact_severity"){
-clearAutoSearch();
-triggerAutoSearch();
 return;
 }
 if(name==="from"||name==="to"){

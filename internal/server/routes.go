@@ -30,7 +30,8 @@ func (s *Server) semFor(r *http.Request) chan struct{} {
 	case "/investigate", "/investigate/search", "/investigate/detail", "/investigate/context", "/investigate/export", "/investigate/live",
 		"/errors", "/errors/open", "/errors/resolved", "/errors/ignored", "/errors/all", "/errors/list", "/errors/detail", "/errors/status",
 		"/alerts", "/alerts/create", "/alerts/toggle", "/alerts/delete", "/alerts/test",
-		"/admin/sources", "/admin/api-tokens/create", "/admin/api-tokens/revoke", "/admin/diagnostics", "/security", "/security/passkeys/remove", "/logout",
+		"/admin", "/admin/sources", "/admin/ingest", "/admin/tokens", "/admin/health",
+		"/admin/api-tokens/create", "/admin/api-tokens/revoke", "/admin/diagnostics", "/security", "/security/passkeys/remove", "/logout",
 		"/api/v1/query", "/api/v1/live/tail", "/api/v1/live/poll", "/api/v1/sources", "/api/v1/views", "/api/v1/diagnostics",
 		"/api/v1/errors", "/api/v1/errors/query",
 		"/api/v1/alerts", "/api/v1/alerts/deliveries",
@@ -131,10 +132,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.oidcCallback(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/logout":
 		s.logoutPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/admin":
+		s.adminIndexGET(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/admin/sources":
 		s.adminSourcesGET(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/admin/sources":
 		s.adminSourcesPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/ingest":
+		s.adminIngestGET(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/tokens":
+		s.adminTokensGET(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/health":
+		s.adminHealthGET(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/admin/api-tokens/create":
 		s.adminAPITokenCreatePOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/admin/api-tokens/revoke":

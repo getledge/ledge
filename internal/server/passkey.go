@@ -115,6 +115,7 @@ type securityKeyView struct {
 
 type securityView struct {
 	ActiveNav   string
+	Rail        adminRailData
 	CSRF        string
 	Role        string
 	WorkspaceID string
@@ -817,8 +818,35 @@ func (s *Server) renderSecurityPage(w http.ResponseWriter, r *http.Request, sess
 			LastUsedAt:  used,
 		})
 	}
+	activeSources := 0
+	if srcs, serr := s.store.ListWorkspaceSources(r.Context(), sess.WorkspaceID); serr == nil {
+		for _, src := range srcs {
+			if src.RevokedAt == nil {
+				activeSources++
+			}
+		}
+	}
+	activeAPITokens := 0
+	if atoks, aerr := s.store.ListAPITokens(r.Context(), sess.WorkspaceID); aerr == nil {
+		_, activeAPITokens = buildAPITokenViews(atoks, s.store.AuthNow().UTC().UnixMicro())
+	}
+	var alarmOn bool
+	var alarmMsg string
+	if sd, derr := s.store.Diagnostics(r.Context()); derr == nil {
+		sdCopy := sd
+		alarmOn, alarmMsg = healthAlarmSummary(&sdCopy)
+	}
 	v := securityView{
-		ActiveNav:   "security",
+		ActiveNav: "admin",
+		Rail: adminRailData{
+			ActiveSection:   "passkeys",
+			ActiveSources:   activeSources,
+			ActiveAPITokens: activeAPITokens,
+			PasskeyCount:    len(kv),
+			IsOwner:         sess.Issuer == "owner",
+			HealthAlarm:     alarmOn,
+			HealthAlarmMsg:  alarmMsg,
+		},
 		CSRF:        sess.CSRF,
 		Role:        sess.Role,
 		WorkspaceID: sess.WorkspaceID,

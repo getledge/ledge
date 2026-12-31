@@ -692,21 +692,25 @@ func TestAdminUIAPITokenCreateAndRevokeFlow(t *testing.T) {
 	}
 	tokID := string(im[1])
 
-	// Subsequent GET /admin/sources MUST NOT show the plaintext token again.
-	resp, err := client.Get(origin + "/admin/sources")
-	if err != nil {
-		t.Fatalf("GET /admin/sources: %v", err)
-	}
-	pageBody, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /admin/sources status=%d", resp.StatusCode)
-	}
-	if bytes.Contains(pageBody, []byte(mintedPlain)) {
-		t.Fatal("plaintext API token reappeared on subsequent GET /admin/sources")
-	}
-	if !bytes.Contains(pageBody, []byte("Read-Only API Tokens")) || !bytes.Contains(pageBody, []byte(tokID)) {
-		t.Fatalf("admin page missing Read-Only API Tokens section or token id")
+	// Subsequent GET /admin/sources and GET /admin/tokens MUST NOT show the plaintext token again.
+	for _, path := range []string{"/admin/sources", "/admin/tokens"} {
+		resp, err := client.Get(origin + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		pageBody, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status=%d", path, resp.StatusCode)
+		}
+		if bytes.Contains(pageBody, []byte(mintedPlain)) {
+			t.Fatalf("plaintext API token reappeared on subsequent GET %s", path)
+		}
+		if path == "/admin/tokens" {
+			if !bytes.Contains(pageBody, []byte("Read-Only API Tokens")) || !bytes.Contains(pageBody, []byte(tokID)) {
+				t.Fatalf("admin tokens page missing Read-Only API Tokens section or token id")
+			}
+		}
 	}
 
 	// Minted token works on /api/v1/diagnostics (operator_read scope).

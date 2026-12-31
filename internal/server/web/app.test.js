@@ -807,13 +807,13 @@ test('clearProtected scrubs all protected forms and live-filter inputs', () => {
   assert.strictEqual(liveFilter2.removed, true);
 });
 
-test('live start freezes exact_severity, exclude_term, and query bar into live-form', () => {
+test('live start freezes hidden exact_severity, exclude_term, and query bar into live-form', () => {
   const env = liveEnv();
-  const sevCheck = env.doc.createElement('input');
-  sevCheck.name = 'exact_severity';
-  sevCheck.value = '17';
-  sevCheck.checked = true;
-  env.filters.appendChild(sevCheck);
+  const sevHidden = env.doc.createElement('input');
+  sevHidden.type = 'hidden';
+  sevHidden.name = 'exact_severity';
+  sevHidden.value = '17';
+  env.filters.appendChild(sevHidden);
   const exTerm = env.doc.createElement('input');
   exTerm.name = 'exclude_term';
   exTerm.value = 'healthcheck';
@@ -1175,7 +1175,9 @@ test('left sidebar filter changes auto-search, preserve focus, validate partial 
   const predType = { tagName: 'SELECT', name: 'ptype', value: 'string', parentNode: predCard };
   const predVal = { tagName: 'INPUT', name: 'pval', value: '', parentNode: predCard };
 
+  const hiddenExactSev = { tagName: 'INPUT', type: 'hidden', name: 'exact_severity', value: '17', removed: false, remove() { this.removed = true; } };
   filters.querySelectorAll = (sel) => {
+    if (sel === 'input[name=exact_severity]') return hiddenExactSev.removed ? [] : [hiddenExactSev];
     if (sel === 'input[name="term"]') return [term1];
     if (sel === 'input[name="path"]') return [predPath];
     if (sel === 'select[name="op"]') return [predOp];
@@ -1233,10 +1235,12 @@ test('left sidebar filter changes auto-search, preserve focus, validate partial 
     }
   }
 
-  // 1. Changing severity <select> immediately triggers auto_search and preserves focus.
+  // 1. Changing severity <select> clears any hidden exact_severity, immediately triggers auto_search, and preserves focus.
   doc.activeElement = sevSelect;
   sevSelect.value = '17';
   dispatch('change', sevSelect);
+  assert.strictEqual(hiddenExactSev.removed, true);
+  assert.strictEqual(hiddenExactSev.value, '');
   assert.deepStrictEqual(submittedIntents, ['auto_search']);
   assert.strictEqual(resultsHeadingFocuses, 0);
 

@@ -170,7 +170,7 @@ func TestWebUIQueryBarExcludeButtonExactSeverityAndCLICommand(t *testing.T) {
 
 	client, csrf := login(t, ts, readTok)
 
-	// 1. GET /investigate renders Query Bar, Exact Severities, Exclude terms, and new predicate operators.
+	// 1. GET /investigate renders Query Bar, Exclude terms, and new predicate operators (without Exact severities checkboxes).
 	resp, err := client.Get(origin + "/investigate")
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +181,6 @@ func TestWebUIQueryBarExcludeButtonExactSeverityAndCLICommand(t *testing.T) {
 	for _, want := range []string{
 		`id="f-query-bar"`,
 		`name="q"`,
-		`name="exact_severity"`,
 		`name="exclude_term"`,
 		`value="gt"`,
 		`value="gte"`,
@@ -192,6 +191,15 @@ func TestWebUIQueryBarExcludeButtonExactSeverityAndCLICommand(t *testing.T) {
 	} {
 		if !strings.Contains(pageHTML, want) {
 			t.Fatalf("/investigate missing %q", want)
+		}
+	}
+	for _, forbid := range []string{
+		`Exact severities`,
+		`exact-sev-group`,
+		`type="checkbox" name="exact_severity"`,
+	} {
+		if strings.Contains(pageHTML, forbid) {
+			t.Fatalf("/investigate should not render %q", forbid)
 		}
 	}
 
@@ -214,7 +222,7 @@ func TestWebUIQueryBarExcludeButtonExactSeverityAndCLICommand(t *testing.T) {
 		"payment timeout upstream",
 		`<form id="filters" hx-swap-oob="outerHTML"`,
 		`name="exclude_term" value="healthcheck"`,
-		`value="17" checked`,
+		`<input type="hidden" name="exact_severity" value="17">`,
 		`<option value="gte" selected>gte</option>`,
 		`--exact-severity ERROR`,
 		`--exclude-term &#39;healthcheck&#39;`,

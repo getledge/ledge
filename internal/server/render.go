@@ -50,15 +50,6 @@ var tmpl = template.Must(template.New("root").Funcs(template.FuncMap{
 		}
 		return false
 	},
-	"hasSeverity": func(selected []int, n int) bool {
-		for _, s := range selected {
-			lo, hi, ok := model.SeverityBand(s)
-			if ok && n >= lo && n <= hi {
-				return true
-			}
-		}
-		return false
-	},
 	"shortTrace": func(s string) string {
 		if len(s) > 8 {
 			return s[:8]

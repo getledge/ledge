@@ -16,6 +16,11 @@ import (
 	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
+// maxMCPResponseBytes caps a serialized JSON-RPC response on POST /mcp at
+// 2 MiB (model.MaxResultBytes). Declared as a var so package tests can
+// deterministically exercise the overflow path.
+var maxMCPResponseBytes = model.MaxResultBytes
+
 // mcpHTTP implements the MCP Streamable HTTP endpoint at /mcp.
 //
 // Security model:
@@ -38,7 +43,7 @@ func (s *Server) mcpHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if origin := r.Header.Get("Origin"); origin != "" && origin != s.origin {
+	if origins := r.Header.Values("Origin"); len(origins) > 0 && (len(origins) != 1 || origins[0] != s.origin) {
 		s.diag.authDenied.Add(1)
 		writeAPIError(w, http.StatusForbidden, "forbidden", "Cross-origin MCP requests are forbidden")
 		return
@@ -94,14 +99,14 @@ func (s *Server) mcpHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(resp) > model.MaxResultBytes {
-		// Return a bounded JSON-RPC error so MCP hosts keep the session alive
-		// and receive an actionable message to narrow query bounds.
+	if len(resp) > maxMCPResponseBytes {
+		// Return a bounded JSON-RPC tool error so MCP hosts keep the session
+		// alive and receive an actionable message to narrow query bounds.
 		var reqID struct {
 			ID json.RawMessage `json:"id"`
 		}
 		_ = json.Unmarshal(bytes.TrimSpace(body), &reqID)
-		id := bytes.TrimSpace(reqID.ID)
+		id := json.RawMessage(bytes.TrimSpace(reqID.ID))
 		if len(id) == 0 {
 			id = json.RawMessage("null")
 		}

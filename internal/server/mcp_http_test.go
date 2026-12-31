@@ -212,7 +212,7 @@ func (e *mcpTestEnv) postMCP(t *testing.T, token, body string, extraHeaders map[
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	// Mirror CastBot's Streamable HTTP headers.
+	// Mirror standard MCP Streamable HTTP headers.
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("MCP-Protocol-Version", mcp.ProtocolVersionLatest)
 	for k, v := range extraHeaders {
@@ -265,8 +265,8 @@ func decodeRPC(t *testing.T, raw []byte) rpcTestEnvelope {
 func TestMCPHTTPFullStreamableLifecycleAndTools(t *testing.T) {
 	env := setupMCPHTTPTestEnv(t, false)
 
-	// 1. initialize (exact CastBot handshake)
-	res, raw := env.postMCP(t, env.readTok, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"castbot","version":"1"}}}`, nil)
+	// 1. initialize (standard Streamable HTTP handshake)
+	res, raw := env.postMCP(t, env.readTok, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"demo-mcp-client","version":"1.0.0"}}}`, nil)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("initialize status = %d, want 200; body=%s", res.StatusCode, string(raw))
 	}
@@ -425,12 +425,18 @@ func TestMCPHTTPFullStreamableLifecycleAndTools(t *testing.T) {
 		t.Fatalf("ledge_get_event_context failed: %+v", callRes)
 	}
 
-	// Cross-workspace event lookup must return 404.
+	// Cross-workspace event and context lookups must return 404.
 	_, raw = env.postMCP(t, env.wsBTok, fmt.Sprintf(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"ledge_get_event","arguments":{"ingest_id":%q}}}`, errorIngestID), nil)
 	callRes = mcpToolCallEnvelope{}
 	_ = json.Unmarshal(decodeRPC(t, raw).Result, &callRes)
 	if !callRes.IsError || !strings.Contains(callRes.Content[0].Text, "404") {
 		t.Fatalf("expected 404 for cross-workspace event, got %+v", callRes)
+	}
+	_, raw = env.postMCP(t, env.wsBTok, fmt.Sprintf(`{"jsonrpc":"2.0","id":"ctx-wsb","method":"tools/call","params":{"name":"ledge_get_event_context","arguments":{"ingest_id":%q,"before":1,"after":1}}}`, errorIngestID), nil)
+	callRes = mcpToolCallEnvelope{}
+	_ = json.Unmarshal(decodeRPC(t, raw).Result, &callRes)
+	if !callRes.IsError || !strings.Contains(callRes.Content[0].Text, "404") {
+		t.Fatalf("expected 404 for cross-workspace event context, got %+v", callRes)
 	}
 
 	// 8. ledge_tail_logs
@@ -479,6 +485,14 @@ func TestMCPHTTPFullStreamableLifecycleAndTools(t *testing.T) {
 	_ = json.Unmarshal(decodeRPC(t, raw).Result, &callRes)
 	if callRes.IsError || !strings.Contains(callRes.Content[0].Text, "billing.go:42") {
 		t.Fatalf("ledge_get_error failed: %+v", callRes)
+	}
+
+	// Cross-workspace error issue inspection must return 404.
+	_, raw = env.postMCP(t, env.wsBTok, fmt.Sprintf(`{"jsonrpc":"2.0","id":"err-wsb","method":"tools/call","params":{"name":"ledge_get_error","arguments":{"issue_id":%q}}}`, issueID), nil)
+	callRes = mcpToolCallEnvelope{}
+	_ = json.Unmarshal(decodeRPC(t, raw).Result, &callRes)
+	if !callRes.IsError || !strings.Contains(callRes.Content[0].Text, "404") {
+		t.Fatalf("expected 404 for cross-workspace error issue, got %+v", callRes)
 	}
 
 	// 11. ledge_get_diagnostics: read token -> isError:true, operator_read token -> succeeds
@@ -539,6 +553,14 @@ func TestMCPHTTPAllowTriageOptIn(t *testing.T) {
 		t.Fatalf("expected read token denied on triage, got %+v", callRes)
 	}
 
+	// Cross-workspace operator_read token must not update ws_demo_a's issue.
+	_, raw = env.postMCP(t, env.wsBTok, fmt.Sprintf(`{"jsonrpc":"2.0","id":"triage-wsb","method":"tools/call","params":{"name":"ledge_update_error_status","arguments":{"issue_id":%q,"status":"resolved"}}}`, issueID), nil)
+	callRes = mcpToolCallEnvelope{}
+	_ = json.Unmarshal(decodeRPC(t, raw).Result, &callRes)
+	if !callRes.IsError || !strings.Contains(callRes.Content[0].Text, "404") {
+		t.Fatalf("expected 404 for cross-workspace triage, got %+v", callRes)
+	}
+
 	// operator_read token succeeds.
 	_, raw = env.postMCP(t, env.opTok, fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ledge_update_error_status","arguments":{"issue_id":%q,"status":"resolved"}}}`, issueID), nil)
 	callRes = mcpToolCallEnvelope{}
@@ -580,14 +602,44 @@ func TestMCPHTTPSecurityControls(t *testing.T) {
 		}
 	}
 
-	// 3. Cross-origin Origin header rejected 403; matching Origin accepted 200.
-	res, _ := env.postMCP(t, env.readTok, `{"jsonrpc":"2.0","id":1,"method":"ping"}`, map[string]string{
-		"Origin": "https://evil.example",
-	})
-	if res.StatusCode != http.StatusForbidden {
-		t.Fatalf("cross-origin status = %d, want 403", res.StatusCode)
+	// 3. Cross-origin, null, empty, and duplicate Origin headers rejected 403; matching Origin accepted 200.
+	for name, originVal := range map[string]string{
+		"cross-origin": "https://evil.example",
+		"null-origin":  "null",
+	} {
+		res, _ := env.postMCP(t, env.readTok, `{"jsonrpc":"2.0","id":1,"method":"ping"}`, map[string]string{
+			"Origin": originVal,
+		})
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s status = %d, want 403", name, res.StatusCode)
+		}
 	}
-	res, _ = env.postMCP(t, env.readTok, `{"jsonrpc":"2.0","id":1,"method":"ping"}`, map[string]string{
+	dupReq, _ := http.NewRequest(http.MethodPost, env.ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	dupReq.Header.Set("Authorization", "Bearer "+env.readTok)
+	dupReq.Header.Set("Content-Type", "application/json")
+	dupReq.Header.Add("Origin", env.ts.URL)
+	dupReq.Header.Add("Origin", "https://evil.example")
+	dupRes, err := http.DefaultClient.Do(dupReq)
+	if err != nil {
+		t.Fatalf("duplicate origin req: %v", err)
+	}
+	dupRes.Body.Close()
+	if dupRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("duplicate Origin status = %d, want 403", dupRes.StatusCode)
+	}
+	emptyOriginReq, _ := http.NewRequest(http.MethodPost, env.ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	emptyOriginReq.Header.Set("Authorization", "Bearer "+env.readTok)
+	emptyOriginReq.Header.Set("Content-Type", "application/json")
+	emptyOriginReq.Header["Origin"] = []string{""}
+	emptyOriginRes, err := http.DefaultClient.Do(emptyOriginReq)
+	if err != nil {
+		t.Fatalf("empty origin req: %v", err)
+	}
+	emptyOriginRes.Body.Close()
+	if emptyOriginRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("empty Origin status = %d, want 403", emptyOriginRes.StatusCode)
+	}
+	res, _ := env.postMCP(t, env.readTok, `{"jsonrpc":"2.0","id":1,"method":"ping"}`, map[string]string{
 		"Origin": env.ts.URL,
 	})
 	if res.StatusCode != http.StatusOK {
@@ -613,7 +665,7 @@ func TestMCPHTTPSecurityControls(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, env.ts.URL+"/mcp?foo=bar", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	req.Header.Set("Authorization", "Bearer "+env.readTok)
 	req.Header.Set("Content-Type", "application/json")
-	res, err := http.DefaultClient.Do(req)
+	res, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("query string req: %v", err)
 	}
@@ -652,5 +704,39 @@ func TestMCPHTTPSecurityControls(t *testing.T) {
 	}
 	if res2.Header.Get("Retry-After") == "" {
 		t.Fatal("expected Retry-After header on 429")
+	}
+}
+
+func TestMCPHTTPResponseSizeCapPreservesID(t *testing.T) {
+	env := setupMCPHTTPTestEnv(t, false)
+	origMax := maxMCPResponseBytes
+	maxMCPResponseBytes = 256
+	t.Cleanup(func() { maxMCPResponseBytes = origMax })
+
+	// Numeric ID must remain JSON number (not base64 string).
+	res, raw := env.postMCP(t, env.readTok, `{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"ledge_query_logs","arguments":{"preset":"1h"}}}`, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("numeric id cap status = %d, want 200", res.StatusCode)
+	}
+	rpcResp := decodeRPC(t, raw)
+	if string(bytes.TrimSpace(rpcResp.ID)) != "42" {
+		t.Fatalf("numeric id = %s, want 42 (raw=%s)", string(rpcResp.ID), string(raw))
+	}
+	var callRes mcpToolCallEnvelope
+	if err := json.Unmarshal(rpcResp.Result, &callRes); err != nil {
+		t.Fatalf("decode capped result: %v", err)
+	}
+	if !callRes.IsError || len(callRes.Content) == 0 || !strings.Contains(callRes.Content[0].Text, "Response size limit exceeded") {
+		t.Fatalf("expected bounded isError tool result, got %+v", callRes)
+	}
+
+	// String ID must remain exact JSON string (not base64 string).
+	res, raw = env.postMCP(t, env.readTok, `{"jsonrpc":"2.0","id":"req-cap-1","method":"tools/call","params":{"name":"ledge_query_logs","arguments":{"preset":"1h"}}}`, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("string id cap status = %d, want 200", res.StatusCode)
+	}
+	rpcResp = decodeRPC(t, raw)
+	if string(bytes.TrimSpace(rpcResp.ID)) != `"req-cap-1"` {
+		t.Fatalf("string id = %s, want \"req-cap-1\" (raw=%s)", string(rpcResp.ID), string(raw))
 	}
 }

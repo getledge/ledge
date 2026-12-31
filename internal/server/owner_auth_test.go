@@ -290,17 +290,20 @@ func TestOwnerAuthSetupPasskeyLoginAndSecurityManagement(t *testing.T) {
 		t.Fatalf("expected rotated full session cookie after enrollment")
 	}
 
-	// Old enroll cookie is revoked; new full cookie accesses /investigate and /security!
+	// Old enroll cookie is revoked; new full cookie accesses /investigate, /admin/sources (with Passkeys in rail), and /security!
 	if rr := doReq(http.MethodGet, "/investigate", nil, "", enrollCookie); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("old enroll cookie must be revoked, got %d", rr.Code)
 	}
-	if rr := doReq(http.MethodGet, "/investigate", nil, "", fullCookie); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `href="/security">Security</a>`) {
+	if rr := doReq(http.MethodGet, "/investigate", nil, "", fullCookie); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `href="/admin/sources">Admin</a>`) || strings.Contains(rr.Body.String(), `href="/security"`) {
 		t.Fatalf("GET /investigate with full owner cookie: %d", rr.Code)
+	}
+	if rr := doReq(http.MethodGet, "/admin/sources", nil, "", fullCookie); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `href="/security"`) {
+		t.Fatalf("GET /admin/sources with full owner cookie missing Passkeys rail link: %d", rr.Code)
 	}
 
 	// 4. Add a second backup passkey on /security, verify remove guard + removal!
 	secPage := doReq(http.MethodGet, "/security", nil, "", fullCookie)
-	if secPage.Code != http.StatusOK || !strings.Contains(secPage.Body.String(), "MacBook Touch ID") || !strings.Contains(secPage.Body.String(), "only passkey") {
+	if secPage.Code != http.StatusOK || !strings.Contains(secPage.Body.String(), "MacBook Touch ID") || !strings.Contains(secPage.Body.String(), "only passkey") || !strings.Contains(secPage.Body.String(), `class="admin-rail"`) {
 		t.Fatalf("GET /security: %d %s", secPage.Code, secPage.Body.String())
 	}
 	secCSRF := csrfRe.FindStringSubmatch(secPage.Body.String())[1]

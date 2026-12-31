@@ -1,3 +1,47 @@
+{{define "admin-rail"}}
+<aside class="admin-rail" aria-label="Admin sections">
+<div class="admin-rail-group">
+<div class="admin-rail-label">Ingest</div>
+<a class="admin-rail-link{{if eq .ActiveSection "sources"}} admin-rail-active{{end}}" href="/admin/sources"{{if eq .ActiveSection "sources"}} aria-current="page"{{end}}>
+<span>Sources</span>
+<span class="rail-count">{{.ActiveSources}}</span>
+</a>
+<a class="admin-rail-link{{if eq .ActiveSection "ingest"}} admin-rail-active{{end}}" href="/admin/ingest"{{if eq .ActiveSection "ingest"}} aria-current="page"{{end}}>
+<span>Ingest Setup</span>
+</a>
+</div>
+<div class="admin-rail-group">
+<div class="admin-rail-label">Access</div>
+<a class="admin-rail-link{{if eq .ActiveSection "tokens"}} admin-rail-active{{end}}" href="/admin/tokens"{{if eq .ActiveSection "tokens"}} aria-current="page"{{end}}>
+<span>API Tokens</span>
+<span class="rail-count">{{.ActiveAPITokens}}</span>
+</a>
+{{if .IsOwner}}
+<a class="admin-rail-link{{if eq .ActiveSection "passkeys"}} admin-rail-active{{end}}" href="/security"{{if eq .ActiveSection "passkeys"}} aria-current="page"{{end}}>
+<span>Passkeys</span>
+<span class="rail-count">{{.PasskeyCount}}</span>
+</a>
+{{end}}
+</div>
+<div class="admin-rail-group">
+<div class="admin-rail-label">Node</div>
+<a class="admin-rail-link{{if eq .ActiveSection "health"}} admin-rail-active{{end}}" href="/admin/health"{{if eq .ActiveSection "health"}} aria-current="page"{{end}}>
+<span>SQLite Health</span>
+<span class="dot {{if .HealthAlarm}}dot-warn{{else}}dot-ok{{end}}" aria-hidden="true"></span>
+</a>
+</div>
+</aside>
+{{end}}
+
+{{define "admin-alarm-bar"}}
+{{if .HealthAlarm}}
+<div class="admin-alarm-bar" role="alert">
+<div><strong>Node alarm:</strong> {{.HealthAlarmMsg}}</div>
+{{if ne .ActiveSection "health"}}<a class="btn-secondary btn-xs" href="/admin/health">Inspect SQLite Health &rarr;</a>{{end}}
+</div>
+{{end}}
+{{end}}
+
 {{define "admin-sources"}}
 <!DOCTYPE html>
 <html lang="en">
@@ -5,7 +49,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin">
-<title>Ledge - Sources</title>
+<title>{{if .PageTitle}}{{.PageTitle}}{{else}}Ledge - Admin{{end}}</title>
 <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="stylesheet" href="/assets/style.css">
@@ -15,137 +59,58 @@
 <a class="skiplink" href="#admin-sources">Skip to main content</a>
 {{template "topbar" .}}
 <main id="admin-sources" tabindex="-1">
-<div class="page-shell">
-<div class="page-head">
-<div>
-<h2 class="page-title">Operator Console — Sources, OTLP Interop &amp; SQLite Operations</h2>
-<p class="page-sub">Write-only hashed source tokens, logs-only OTLP/HTTP protobuf ingestion, scoped read-only API tokens, and single-node SQLite durability controls.</p>
-</div>
-<div class="page-head-actions">
-<span class="badge b-ok"><span class="dot dot-ok" aria-hidden="true"></span>Single-node WAL/FULL</span>
-</div>
-</div>
+<div class="admin-shell">
+{{template "admin-rail" .Rail}}
+<div class="admin-main">
+{{template "admin-alarm-bar" .Rail}}
 {{if .Notice}}<p id="admin-notice" class="notice-banner" role="status">{{.Notice}}</p>{{end}}
+
 {{if .MintedToken}}
 <section id="minted-token" class="token-banner">
 <div class="token-banner-left">
 <div class="token-icon" aria-hidden="true">!</div>
 <div>
-<h3 class="token-banner-title">One-time write token minted for <span class="mono-hi">{{.MintedSrc}}</span> (Token ID: <code>{{.MintedID}}</code>)</h3>
+<h3 class="token-banner-title"><span class="badge b-warn">Write-only token</span> Minted for <span class="mono-hi">{{.MintedSrc}}</span> (Token ID: <code>{{.MintedID}}</code>)</h3>
 <p class="token-banner-sub">Displayed once — Ledge stores only the salted hash. Copy and store securely outside version control.</p>
 </div>
 </div>
+<div class="token-banner-copy">
 <pre class="token-value-box" id="minted-token-value">{{.MintedToken}}</pre>
+<button type="button" class="btn-secondary btn-xs" data-copy-target="minted-token-value">Copy</button>
+</div>
 </section>
 {{end}}
+
 {{if .MintedAPIToken}}
 <section id="minted-api-token" class="token-banner">
 <div class="token-banner-left">
 <div class="token-icon" aria-hidden="true">!</div>
 <div>
-<h3 class="token-banner-title">One-time read-only API token minted: <span class="mono-hi">{{.MintedAPITokenName}}</span></h3>
+<h3 class="token-banner-title"><span class="badge b-purple">Read-only API token</span> Minted: <span class="mono-hi">{{.MintedAPITokenName}}</span></h3>
 <p class="token-banner-sub">Scope: <code>{{.MintedAPITokenScope}}</code> · Token ID: <code>{{.MintedAPITokenID}}</code> · Displayed once.</p>
 </div>
 </div>
+<div class="token-banner-copy">
 <pre class="token-value-box" id="minted-api-token-value">{{.MintedAPIToken}}</pre>
+<button type="button" class="btn-secondary btn-xs" data-copy-target="minted-api-token-value">Copy</button>
+</div>
 </section>
 {{end}}
 
-<div class="admin-mid-grid">
-<section class="card admin-sources-card">
-<div class="panel-header">
-<div class="panel-header-left">
-<h3 class="section-h">Registered Sources &amp; Write-Only Tokens</h3>
-<span class="badge b-info">{{.ActiveSources}} active · {{.RevokedSources}} revoked</span>
+{{if eq .Section "sources"}}
+<div class="page-head">
+<div>
+<h2 class="page-title">Sources</h2>
+<p class="page-sub">Register services and manage their write-only ingest tokens in one place.</p>
 </div>
-<span class="meta-muted">Write-only scope · CSRF-protected</span>
 </div>
-{{if .SourcesTruncated}}<p class="notice-inline">Showing first {{len .Sources}} of {{.TotalSources}} sources.</p>{{end}}
-{{if .Sources}}
-<div class="table-wrap">
-<table class="data-table">
-<thead>
-<tr>
-<th>Source / Service</th>
-<th>Status</th>
-<th>Rotate (min)</th>
-<th class="col-right">Actions</th>
-</tr>
-</thead>
-<tbody>
-{{range .Sources}}
-<tr>
-<td>
-<div class="mono-strong">{{.Service}}</div>
-<div class="cell-sub">id: <code>{{.ID}}</code> · env: <code>{{.Environment}}</code></div>
-</td>
-<td>
-{{if .RevokedAt}}<span class="badge b-danger">revoked</span>{{else}}<span class="badge b-ok">Active · hashed</span>{{end}}
-</td>
-<td>
-{{if not .RevokedAt}}
-<form class="inline-rotate-form" method="POST" action="/admin/sources">
-<input type="hidden" name="csrf" value="{{$.CSRF}}">
-<input type="hidden" name="action" value="rotate_token">
-<input type="hidden" name="source_id" value="{{.ID}}">
-<label class="sr-only" for="ov-{{.ID}}">Overlap minutes</label>
-<input id="ov-{{.ID}}" class="overlap-input mono-input" type="text" name="overlap_minutes" value="60" title="Overlap minutes">
-<button type="submit" class="btn-secondary btn-xs">Rotate token</button>
-</form>
-{{else}}<span class="meta-muted">—</span>{{end}}
-</td>
-<td class="col-right">
-{{if not .RevokedAt}}
-<form class="inline-form" method="POST" action="/admin/sources">
-<input type="hidden" name="csrf" value="{{$.CSRF}}">
-<input type="hidden" name="action" value="revoke_source">
-<input type="hidden" name="source_id" value="{{.ID}}">
-<button type="submit" class="btn-danger btn-xs">Revoke source</button>
-</form>
-{{end}}
-</td>
-</tr>
-{{end}}
-</tbody>
-</table>
-</div>
-{{else}}
-<div class="empty-state"><p class="no-results">No registered sources yet.</p></div>
-{{end}}
 
-<div class="subpanel-head">
-<span class="subpanel-title">Write Tokens ({{.ActiveTokens}} active)</span>
-<span class="badge b-ok">Hash-only storage</span>
-</div>
-{{if .TokensTruncated}}<p class="notice-inline">Showing most recent {{len .Tokens}} of {{.TotalTokens}} tokens.</p>{{end}}
-{{if .Tokens}}
-<ul class="token-mini-list">
-{{range .Tokens}}
-<li class="token-mini-row">
-<div class="token-mini-left">
-<code class="tok-id">{{.TokenID}}</code>
-<span class="src-chip">{{.SourceID}}</span>
-{{if .Label}}<span class="meta-muted">{{.Label}}</span>{{end}}
-</div>
-<div class="token-mini-right">
-{{if .RevokedAt}}<span class="badge b-danger">revoked</span>{{else}}
-<span class="badge b-ok">active</span>
-<form class="inline-form" method="POST" action="/admin/sources">
-<input type="hidden" name="csrf" value="{{$.CSRF}}">
-<input type="hidden" name="action" value="revoke_token">
-<input type="hidden" name="token_id" value="{{.TokenID}}">
-<button type="submit" class="btn-danger btn-xs">Revoke token</button>
-</form>
-{{end}}
-</div>
-</li>
-{{end}}
-</ul>
-{{end}}
-
-<form class="register-strip" method="POST" action="/admin/sources">
+<details class="admin-drawer" id="register-source-drawer">
+<summary class="btn-primary admin-drawer-summary">+ Register source</summary>
+<form class="admin-drawer-form" method="POST" action="/admin/sources">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <input type="hidden" name="action" value="create_source">
+<div class="admin-form-grid">
 <div>
 <label class="mini-label" for="src-id">Source ID</label>
 <input type="text" id="src-id" class="mono-input" name="source_id" required maxlength="64" placeholder="src_demo_billing">
@@ -159,106 +124,119 @@
 <input type="text" id="src-env" class="mono-input" name="environment" required maxlength="64" placeholder="staging">
 </div>
 <div>
-<label class="mini-label" for="src-label">Token label</label>
+<label class="mini-label" for="src-label">Initial token label</label>
 <input type="text" id="src-label" class="mono-input" name="label" maxlength="64" placeholder="initial-ingest">
 </div>
+</div>
+<div class="admin-drawer-foot">
+<span class="meta-muted">Mints a write-only source token (cannot query or read logs).</span>
 <button type="submit" class="btn-primary btn-register">Create source</button>
+</div>
 </form>
-</section>
+</details>
 
-<div class="admin-right-stack">
-<section class="card otlp-card">
-<div class="panel-header">
-<div class="panel-header-left">
-<h3 class="section-h">OTLP/HTTP Protobuf &amp; Native Ingest</h3>
-<span class="badge b-purple">Logs-Only Subset</span>
+<div class="admin-kpi-strip">
+<div class="admin-kpi-card">
+<div class="mini-stat-k">Active Sources</div>
+<div class="mini-stat-v">{{.ActiveSources}}</div>
+<div class="cell-sub">{{.RevokedSources}} revoked</div>
 </div>
-<span class="badge b-ok">Verified</span>
+<div class="admin-kpi-card">
+<div class="mini-stat-k">Active Write Tokens</div>
+<div class="mini-stat-v">{{.ActiveTokens}}</div>
+<div class="cell-sub">{{if gt .DrainingTokens 0}}{{.DrainingTokens}} rotating overlap{{else}}Hash-only storage{{end}}</div>
 </div>
-<div class="otlp-body">
-<div class="endpoint-box">
-<div><span class="http-post">POST</span> <code>https://&lt;LEDGE_HOST&gt;/v1/logs</code></div>
-<div class="meta-muted">Content-Type: application/x-protobuf · Authorization: Bearer &lt;INGEST_TOKEN&gt;</div>
-</div>
-<div class="compare-grid">
-<div class="sem-card sem-otlp">
-<div class="sem-title"><span>OTLP (/v1/logs)</span><span class="badge b-warn">At-least-once</span></div>
-<ul class="sem-list">
-<li>Stateless protobuf batch commit</li>
-<li>Maps severity, trace/span &amp; attrs</li>
-<li>Logs-only subset (≤ 1 MiB)</li>
-</ul>
-</div>
-<div class="sem-card sem-native">
-<div class="sem-title"><span>Native (/api/v1/batches)</span><span class="badge b-ok">48h Idempotent</span></div>
-<ul class="sem-list">
-<li>48-hour receipt &amp; event dedup</li>
-<li>Safe Go slog batcher retries</li>
-<li>Pre-transmit &amp; server redaction</li>
-</ul>
-</div>
-</div>
-<div class="otlp-stats">
-<div class="mini-stat">
-<div class="mini-stat-k">Accepted</div>
+<div class="admin-kpi-card">
+<div class="mini-stat-k">Accepted Batches</div>
 <div class="mini-stat-v">{{.IngestAccepted}}</div>
-</div>
-<div class="mini-stat">
-<div class="mini-stat-k">Durability</div>
-<div class="mini-stat-v text-ok">WAL/FULL</div>
-</div>
-<div class="mini-stat">
-<div class="mini-stat-k">Dedup / Reject</div>
-<div class="mini-stat-v">{{.IngestDeduped}} / {{.IngestRejected}}</div>
+<div class="cell-sub">{{.IngestDeduped}} deduped · {{.IngestRejected}} rejected</div>
 </div>
 </div>
-</div>
-</section>
 
-<section id="api-tokens" class="card api-tokens-card">
-<div class="panel-header">
-<div class="panel-header-left">
-<h3 class="section-h">Read-Only API Tokens</h3>
-<span class="badge b-info">{{len .APITokens}} total</span>
+{{if .SourcesTruncated}}<p class="notice-inline">Showing first {{len .Sources}} of {{.TotalSources}} sources.</p>{{end}}
+{{if .TokensTruncated}}<p class="notice-inline">Showing most recent {{.RenderedTokens}} of {{.TotalTokens}} tokens.</p>{{end}}
+
+<div class="admin-filter-bar">
+<div class="admin-seg-group" role="group" aria-label="Filter sources by status">
+<button type="button" class="admin-seg-btn seg-active" data-source-filter="all">All ({{.TotalSources}})</button>
+<button type="button" class="admin-seg-btn" data-source-filter="active">Active ({{.ActiveSources}})</button>
+<button type="button" class="admin-seg-btn" data-source-filter="revoked">Revoked ({{.RevokedSources}})</button>
 </div>
-<span class="meta-muted">Headless CLI &amp; /api/v1/*</span>
+<span class="meta-muted">Expand a source to manage or rotate its write tokens</span>
 </div>
-<form class="api-token-form" method="POST" action="/admin/api-tokens/create">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
-<div>
-<label class="mini-label" for="api-tok-name">Name</label>
-<input type="text" id="api-tok-name" class="mono-input" name="name" required maxlength="64" placeholder="ci-agent">
+
+<section class="card admin-list-card">
+{{if .SourceGroups}}
+<div class="source-accordion">
+{{range .SourceGroups}}
+<details class="source-item" data-source-status="{{if .Source.RevokedAt}}revoked{{else}}active{{end}}">
+<summary class="source-summary">
+<div class="source-summary-left">
+<span class="source-chevron" aria-hidden="true"></span>
+<div class="source-summary-text">
+<div class="source-name-row">
+<span class="mono-strong">{{.Source.Service}}</span>
+{{if .Source.RevokedAt}}<span class="badge b-danger">revoked</span>{{else}}<span class="badge b-ok">active</span>{{end}}
+{{if gt .DrainingCount 0}}<span class="badge b-warn">rotating</span>{{end}}
 </div>
-<div>
-<label class="mini-label" for="api-tok-scope">Scope</label>
-<select id="api-tok-scope" name="scope">
-<option value="read">read</option>
-<option value="operator_read">operator_read</option>
-</select>
+<div class="cell-sub">id: <code>{{.Source.ID}}</code> · env: <code>{{.Source.Environment}}</code></div>
 </div>
-<div>
-<label class="mini-label" for="api-tok-expiry">Expiry days</label>
-<input type="text" id="api-tok-expiry" class="mono-input" name="expiry_days" maxlength="4" placeholder="90">
 </div>
-<button type="submit" class="btn-primary btn-register">Create API token</button>
+<div class="source-summary-right">
+<span class="badge b-info">{{.ActiveTokens}} {{if eq .ActiveTokens 1}}write token{{else}}write tokens{{end}}</span>
+</div>
+</summary>
+
+<div class="source-detail">
+{{if not .Source.RevokedAt}}
+<div class="source-detail-actions">
+<details class="rotate-drawer">
+<summary class="btn-secondary btn-xs">Rotate token</summary>
+<form class="rotate-form-box" method="POST" action="/admin/sources">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="action" value="rotate_token">
+<input type="hidden" name="source_id" value="{{.Source.ID}}">
+<div class="rotate-form-fields">
+<label for="ov-{{.Source.ID}}">Overlap (min)</label>
+<input id="ov-{{.Source.ID}}" class="overlap-input mono-input" type="text" name="overlap_minutes" value="60" title="Overlap minutes">
+<label for="rot-lbl-{{.Source.ID}}">Label</label>
+<input id="rot-lbl-{{.Source.ID}}" class="mono-input rotate-label-input" type="text" name="label" maxlength="64" placeholder="optional">
+</div>
+<button type="submit" class="btn-primary btn-xs">Mint new token</button>
 </form>
-{{if .APITokens}}
-<ul class="token-mini-list">
-{{range .APITokens}}
-<li class="token-mini-row">
+</details>
+<form class="inline-form" method="POST" action="/admin/sources">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="action" value="revoke_source">
+<input type="hidden" name="source_id" value="{{.Source.ID}}">
+<button type="submit" class="btn-danger btn-xs">Revoke source</button>
+</form>
+</div>
+{{end}}
+
+<div class="nested-tokens-head">
+<span>Write tokens for <code>{{.Source.ID}}</code></span>
+<span class="meta-muted">Hash-only storage</span>
+</div>
+
+{{if .Tokens}}
+<ul class="nested-token-list">
+{{range .Tokens}}
+<li class="nested-token-row">
 <div class="token-mini-left">
 <code class="tok-id">{{.TokenID}}</code>
-<strong>{{.Name}}</strong>
-<span class="badge b-purple">{{.Scope}}</span>
-<span class="meta-muted">exp: {{.ExpiresAt}}</span>
+{{if .Label}}<span>{{.Label}}</span>{{end}}
+<span class="meta-muted">created {{.CreatedAt}}</span>
+{{if .Draining}}<span class="meta-muted">expires {{.ExpiresAt}}</span>{{end}}
 </div>
 <div class="token-mini-right">
-<span class="badge{{if .Revoked}} b-danger{{else}} b-ok{{end}}">{{.Status}}</span>
+{{if .Revoked}}<span class="badge b-danger">revoked</span>{{else if .Expired}}<span class="badge b-warn">expired</span>{{else if .Draining}}<span class="badge b-warn">draining</span>{{else}}<span class="badge b-ok">active</span>{{end}}
 {{if not .Revoked}}
-<form class="inline-form" method="POST" action="/admin/api-tokens/revoke">
+<form class="inline-form" method="POST" action="/admin/sources">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="action" value="revoke_token">
 <input type="hidden" name="token_id" value="{{.TokenID}}">
-<button type="submit" class="btn-danger btn-xs">Revoke API token</button>
+<button type="submit" class="btn-danger btn-xs">Revoke token</button>
 </form>
 {{end}}
 </div>
@@ -266,27 +244,250 @@
 {{end}}
 </ul>
 {{else}}
-<div class="empty-state"><p class="no-results">No read-only API tokens created.</p></div>
+<p class="meta-muted nested-empty">No write tokens recorded for this source.</p>
+{{end}}
+</div>
+</details>
+{{end}}
+</div>
+{{else}}
+<div class="empty-state"><p class="no-results">No registered sources yet. Use &ldquo;+ Register source&rdquo; above to create one.</p></div>
 {{end}}
 </section>
+{{end}}
+
+{{if eq .Section "ingest"}}
+<div class="page-head">
+<div>
+<h2 class="page-title">Ingest Setup</h2>
+<p class="page-sub">Endpoints and client examples. Authenticate ingest requests with a write-only source token from <a href="/admin/sources">Sources</a>.</p>
 </div>
+<div class="admin-seg-group" role="group" aria-label="Ingest client method">
+<button type="button" class="admin-seg-btn seg-active" data-ingest-tab="shipper">ledge ship</button>
+<button type="button" class="admin-seg-btn" data-ingest-tab="sdk">Go SDK</button>
+<button type="button" class="admin-seg-btn" data-ingest-tab="otlp">OTLP /v1/logs</button>
+</div>
+</div>
+
+<section class="card ingest-panel" data-ingest-panel="shipper">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Vendor-Neutral Shipper (<code>ledge ship</code>)</h3>
+<span class="badge b-ok">48h Idempotent</span>
+</div>
+<span class="meta-muted">Native v1 JSON · systemd-journald or stdin</span>
+</div>
+<div class="otlp-body">
+<div class="endpoint-box">
+<div><span class="http-post">POST</span> <code>https://&lt;LEDGE_HOST&gt;/api/v1/batches</code></div>
+<div class="meta-muted">Content-Type: application/json · Authorization: Bearer &lt;SOURCE_WRITE_TOKEN&gt;</div>
+</div>
+<pre class="admin-code-block">ledge ship \
+  --url "https://&lt;LEDGE_HOST&gt;" \
+  --token-file /etc/ledge/source-write.token \
+  --unit demo-app.service \
+  --cursor-file /var/lib/ledge-shipper/demo-app.cursor</pre>
+</div>
+</section>
+
+<section class="card ingest-panel" data-ingest-panel="sdk">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Zero-Dependency Go SDK</h3>
+<span class="badge b-ok">48h Idempotent</span>
+</div>
+<span class="meta-muted">github.com/scott/ledge/sdk · pure stdlib</span>
+</div>
+<div class="otlp-body">
+<div class="endpoint-box">
+<div><span class="http-post">POST</span> <code>https://&lt;LEDGE_HOST&gt;/api/v1/batches</code></div>
+<div class="meta-muted">Env: LEDGE_URL, LEDGE_TOKEN · Safe no-op when unconfigured</div>
+</div>
+<pre class="admin-code-block">client, err := sdk.InitFromEnv("demo-service")
+if err == nil {
+    defer client.InstallDefault()()
+    defer client.Shutdown(ctx)
+}</pre>
+</div>
+</section>
+
+<section class="card ingest-panel" data-ingest-panel="otlp">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">OTLP/HTTP Protobuf</h3>
+<span class="badge b-purple">Logs-Only Subset</span>
+<span class="badge b-warn">At-least-once</span>
+</div>
+<span class="badge b-ok">Verified</span>
+</div>
+<div class="otlp-body">
+<div class="endpoint-box">
+<div><span class="http-post">POST</span> <code>https://&lt;LEDGE_HOST&gt;/v1/logs</code></div>
+<div class="meta-muted">Content-Type: application/x-protobuf · Authorization: Bearer &lt;SOURCE_WRITE_TOKEN&gt; · &le; 1 MiB</div>
+</div>
+<pre class="admin-code-block">OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://&lt;LEDGE_HOST&gt;/v1/logs
+OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_LOGS_HEADERS="Authorization=Bearer &lt;SOURCE_WRITE_TOKEN&gt;"</pre>
+</div>
+</section>
+
+<section class="card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Protocol Comparison</h3>
+</div>
+<span class="meta-muted">Accepted: {{.IngestAccepted}} · Deduped: {{.IngestDeduped}} · Rejected: {{.IngestRejected}}</span>
+</div>
+<div class="table-wrap">
+<table class="data-table">
+<thead>
+<tr>
+<th>Protocol</th>
+<th>Endpoint</th>
+<th>Delivery Semantics</th>
+<th>Highlights</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="mono-strong">Native JSON</td>
+<td><code>/api/v1/batches</code></td>
+<td><span class="badge b-ok">48h Idempotent</span></td>
+<td>48-hour receipt &amp; event dedup, safe retries, pre-transmit &amp; server redaction</td>
+</tr>
+<tr>
+<td class="mono-strong">OTLP/HTTP</td>
+<td><code>/v1/logs</code></td>
+<td><span class="badge b-warn">At-least-once</span></td>
+<td>Stateless protobuf batch commit, maps severity, trace/span &amp; attrs (&le; 1 MiB)</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+{{end}}
+
+{{if eq .Section "tokens"}}
+<div class="page-head">
+<div>
+<h2 class="page-title">Read-Only API Tokens</h2>
+<p class="page-sub">Scoped read-only credentials for the <code>ledge</code> CLI, <code>/api/v1/*</code> JSON API, and remote MCP (<code>POST /mcp</code>).</p>
+</div>
+<span class="badge b-info">{{.ActiveAPITokens}} active · {{len .APITokens}} total</span>
+</div>
+
+<div class="admin-callout">
+<strong>Strict credential separation:</strong> API tokens cannot ingest logs. Create write-only ingest tokens under <a href="/admin/sources">Sources</a>.
+</div>
+
+<details class="admin-drawer" id="create-api-token-drawer">
+<summary class="btn-primary admin-drawer-summary">+ Create API token</summary>
+<form class="admin-drawer-form" method="POST" action="/admin/api-tokens/create">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<div class="admin-form-grid">
+<div>
+<label class="mini-label" for="api-tok-name">Token name</label>
+<input type="text" id="api-tok-name" class="mono-input" name="name" required maxlength="64" placeholder="ci-agent">
+</div>
+<div>
+<label class="mini-label" for="api-tok-scope">Scope</label>
+<select id="api-tok-scope" name="scope">
+<option value="read">read — query logs, tail, errors, views</option>
+<option value="operator_read">operator_read — read + diagnostics &amp; alert deliveries</option>
+</select>
+</div>
+<div>
+<label class="mini-label" for="api-tok-expiry">Expiry days (blank = never)</label>
+<input type="text" id="api-tok-expiry" class="mono-input" name="expiry_days" maxlength="4" placeholder="90">
+</div>
+</div>
+<div class="admin-drawer-foot">
+<span class="meta-muted">Plaintext token is shown once upon creation.</span>
+<button type="submit" class="btn-primary btn-register">Create API token</button>
+</div>
+</form>
+</details>
+
+<section id="api-tokens" class="card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Issued API Tokens</h3>
+<span class="badge b-info">{{len .APITokens}} total</span>
+</div>
+<span class="meta-muted">Workspace {{.WorkspaceID}}</span>
+</div>
+{{if .APITokens}}
+<div class="table-wrap">
+<table class="data-table">
+<thead>
+<tr>
+<th>Name / Token ID</th>
+<th>Scope</th>
+<th>Last Used</th>
+<th>Expires</th>
+<th>Status</th>
+<th class="col-right">Actions</th>
+</tr>
+</thead>
+<tbody>
+{{range .APITokens}}
+<tr>
+<td>
+<div class="mono-strong">{{.Name}}</div>
+<div class="cell-sub"><code>{{.TokenID}}</code></div>
+</td>
+<td><span class="badge b-purple">{{.Scope}}</span></td>
+<td class="meta-muted">{{.LastUsedAt}}</td>
+<td class="meta-muted">{{.ExpiresAt}}</td>
+<td><span class="badge{{if .Revoked}} b-danger{{else if eq .Status "expired"}} b-warn{{else}} b-ok{{end}}">{{.Status}}</span></td>
+<td class="col-right">
+{{if not .Revoked}}
+<form class="inline-form" method="POST" action="/admin/api-tokens/revoke">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="token_id" value="{{.TokenID}}">
+<button type="submit" class="btn-danger btn-xs">Revoke API token</button>
+</form>
+{{else}}<span class="meta-muted">&mdash;</span>{{end}}
+</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<div class="empty-state"><p class="no-results">No read-only API tokens created yet.</p></div>
+{{end}}
+</section>
+{{end}}
+
+{{if eq .Section "health"}}
+<div class="page-head">
+<div>
+<h2 class="page-title">SQLite Health</h2>
+<p class="page-sub">{{if .Diag}}SQLite {{.Diag.SQLiteVersion}}{{if .Diag.FTS5Enabled}} (FTS5 + JSON1){{end}} · WAL / synchronous=FULL · Single-Node{{else}}Single-node SQLite durability and recovery diagnostics.{{end}}</p>
+</div>
+<div class="page-head-actions">
+{{if .Rail.HealthAlarm}}
+<span class="badge b-warn">Pressure / Alarm Active</span>
+{{else}}
+<span class="badge b-ok"><span class="dot dot-ok" aria-hidden="true"></span>All invariants healthy</span>
+{{end}}
+<a class="btn-secondary btn-xs" href="/admin/diagnostics">Raw JSON</a>
+</div>
+</div>
+
+<div class="pipeline-strip">
+<div class="pipe-cell"><div class="mini-stat-k">Accepted</div><div class="mini-stat-v">{{.IngestAccepted}}</div></div>
+<div class="pipe-cell"><div class="mini-stat-k">Deduped</div><div class="mini-stat-v">{{.IngestDeduped}}</div></div>
+<div class="pipe-cell"><div class="mini-stat-k">Rejected</div><div class="mini-stat-v">{{.IngestRejected}}</div></div>
+<div class="pipe-cell"><div class="mini-stat-k">Rate Limited</div><div class="mini-stat-v">{{.IngestRateLimited}}</div></div>
+<div class="pipe-cell"><div class="mini-stat-k">Pressure Rejects</div><div class="mini-stat-v">{{.StoragePressureRejected}}</div></div>
 </div>
 
 {{if .Diag}}
 <section class="ops-section" aria-label="SQLite Operations and Recovery Health">
-<div class="ops-head">
-<div class="panel-header-left">
-<h3 class="section-h">SQLite Operations &amp; Recovery Health</h3>
-{{if or .Diag.DiskGuardActive .Diag.WALHardCapActive .Diag.RetentionAlarm}}
-<span class="badge b-warn">Pressure / Alarm Active</span>
-{{else}}
-<span class="badge b-ok"><span class="dot dot-ok" aria-hidden="true"></span>All single-node invariants healthy</span>
-{{end}}
-</div>
-<span class="meta-muted">SQLite {{.Diag.SQLiteVersion}}{{if .Diag.FTS5Enabled}} (FTS5+JSON1){{end}} · DB {{formatBytes .Diag.DBSizeBytes}} · {{.Diag.ReadersInUse}}/{{.Diag.ReadersOpen}} readers</span>
-</div>
-<div class="ops-grid">
-<div class="ops-card">
+<div class="ops-grid-2">
+<div class="ops-card{{if or .Diag.WALHardCapActive .Diag.WALBusy}} ops-card-warn{{end}}">
 <div>
 <div class="ops-card-top">
 <span class="ops-name">WAL &amp; Checkpoint Status</span>
@@ -294,16 +495,17 @@
 </div>
 <div class="ops-big">{{formatBytes .Diag.WALSizeBytes}}</div>
 <div class="ops-sub">WAL journal · synchronous=FULL</div>
+<progress class="health-meter{{if or .Diag.WALHardCapActive .Diag.WALBusy}} meter-warn{{end}}" value="{{.WALFramesPct}}" max="100" aria-label="Checkpointed WAL frames percentage"></progress>
 </div>
 <div class="kv-rows">
 <div class="kv"><span class="kv-k">Checkpoint lag</span><span class="kv-v">{{formatDurationSec .Diag.CheckpointLagSeconds}}</span></div>
 <div class="kv"><span class="kv-k">WAL frames</span><span class="kv-v">{{.Diag.WALCheckpointedFrames}} / {{.Diag.WALLogFrames}}</span></div>
-<div class="kv"><span class="kv-k">Writer queue</span><span class="kv-v">{{.Diag.WriterQueuedJobs}} jobs</span></div>
+<div class="kv"><span class="kv-k">Writer queue</span><span class="kv-v">{{.Diag.WriterQueuedJobs}} / 64 jobs</span></div>
 <div class="kv"><span class="kv-k">Reader pauses</span><span class="kv-v">{{.Diag.ReaderPauseCount}}</span></div>
 </div>
 </div>
 
-<div class="ops-card">
+<div class="ops-card{{if .Diag.RetentionAlarm}} ops-card-warn{{end}}">
 <div>
 <div class="ops-card-top">
 <span class="ops-name">7d Retention &amp; Cleanup</span>
@@ -315,19 +517,20 @@
 <div class="kv-rows">
 <div class="kv"><span class="kv-k">Pruned log rows</span><span class="kv-v">{{.Diag.RetentionDeletedLogsTotal}}</span></div>
 <div class="kv"><span class="kv-k">Pruned receipts</span><span class="kv-v">{{.Diag.RetentionDeletedReceiptsTot}}</span></div>
-<div class="kv"><span class="kv-k">Rate limited</span><span class="kv-v">{{.IngestRateLimited}}</span></div>
-<div class="kv"><span class="kv-k">Pressure rejects</span><span class="kv-v">{{.StoragePressureRejected}}</span></div>
+<div class="kv"><span class="kv-k">Oldest active reader</span><span class="kv-v">{{.Diag.OldestActiveReaderAgeMs}} ms</span></div>
+<div class="kv"><span class="kv-k">Workspace</span><span class="kv-v">{{.WorkspaceID}}</span></div>
 </div>
 </div>
 
 <div class="ops-card">
 <div>
 <div class="ops-card-top">
-<span class="ops-name">Storage &amp; Auto-Vacuum</span>
+<span class="ops-name">Storage &amp; Reader Pool</span>
 <span class="badge b-info">Incremental</span>
 </div>
-<div class="ops-big">{{.Diag.FreelistPages}} pages</div>
-<div class="ops-sub">DB size: {{formatBytes .Diag.DBSizeBytes}} ({{.Diag.PageCount}} pages)</div>
+<div class="ops-big">{{formatBytes .Diag.DBSizeBytes}}</div>
+<div class="ops-sub">{{.Diag.PageCount}} pages · {{.Diag.FreelistPages}} freelist</div>
+<progress class="health-meter meter-info" value="{{.ReaderUsedPct}}" max="100" aria-label="Active reader pool utilization"></progress>
 </div>
 <div class="kv-rows">
 <div class="kv"><span class="kv-k">Page size</span><span class="kv-v">{{formatBytes .Diag.PageSize}}</span></div>
@@ -337,25 +540,29 @@
 </div>
 </div>
 
-<div class="ops-card">
+<div class="ops-card{{if .Diag.DiskGuardActive}} ops-card-warn{{end}}">
 <div>
 <div class="ops-card-top">
 <span class="ops-name">Backup &amp; Disk Guard</span>
 {{if .Diag.DiskGuardActive}}<span class="badge b-danger">Disk Guard</span>{{else if .Diag.LastBackupOK}}<span class="badge b-ok">Verified</span>{{else}}<span class="badge b-info">Ready</span>{{end}}
 </div>
-<div class="ops-big">{{if .Diag.LastBackupOK}}{{formatDurationSec .Diag.BackupAgeSeconds}} ago{{else}}No backup yet{{end}}</div>
-<div class="ops-sub">Encrypted SQLite Online Backup API</div>
+<div class="ops-big">{{formatBytes .Diag.FreeDiskBytes}} free</div>
+<div class="ops-sub">{{if .Diag.LastBackupOK}}Last backup {{formatDurationSec .Diag.BackupAgeSeconds}} ago{{else}}Encrypted SQLite Online Backup API{{end}}</div>
+<progress class="health-meter{{if .Diag.DiskGuardActive}} meter-warn{{end}}" value="{{.DiskUsedPct}}" max="100" aria-label="Disk space utilization"></progress>
 </div>
 <div class="kv-rows">
-<div class="kv"><span class="kv-k">Free disk</span><span class="kv-v">{{formatBytes .Diag.FreeDiskBytes}}</span></div>
 <div class="kv"><span class="kv-k">Disk guard</span><span class="kv-v{{if not .Diag.DiskGuardActive}} text-ok{{end}}">{{if .Diag.DiskGuardActive}}Active{{else}}Clear{{end}}</span></div>
+<div class="kv"><span class="kv-k">Disk used</span><span class="kv-v">{{.DiskUsedPct}}%</span></div>
 <div class="kv"><span class="kv-k">Backup restarts</span><span class="kv-v">{{.Diag.LastBackupRestarts}}</span></div>
-<div class="kv"><span class="kv-k">Workspace</span><span class="kv-v">{{.WorkspaceID}}</span></div>
+<div class="kv"><span class="kv-k">Last backup</span><span class="kv-v">{{if .Diag.LastBackupOK}}{{formatDurationSec .Diag.BackupAgeSeconds}} ago{{else}}None yet{{end}}</span></div>
 </div>
 </div>
 </div>
 </section>
 {{end}}
+{{end}}
+
+</div>
 </div>
 </main>
 </body>

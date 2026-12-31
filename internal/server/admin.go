@@ -5,6 +5,8 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,18 +22,50 @@ const (
 	maxAdminRenderedTokens  = 200
 )
 
-type apiTokenView struct {
+type adminRailData struct {
+	ActiveSection   string
+	ActiveSources   int
+	ActiveAPITokens int
+	PasskeyCount    int
+	IsOwner         bool
+	HealthAlarm     bool
+	HealthAlarmMsg  string
+}
+
+type sourceTokenView struct {
 	TokenID   string
-	Name      string
-	Scope     string
+	Label     string
 	CreatedAt string
 	ExpiresAt string
 	Status    string
+	Draining  bool
 	Revoked   bool
+	Expired   bool
+}
+
+type adminSourceGroup struct {
+	Source        sqlite.SourceRecord
+	Tokens        []sourceTokenView
+	ActiveTokens  int
+	DrainingCount int
+}
+
+type apiTokenView struct {
+	TokenID    string
+	Name       string
+	Scope      string
+	CreatedAt  string
+	LastUsedAt string
+	ExpiresAt  string
+	Status     string
+	Revoked    bool
 }
 
 type adminView struct {
 	ActiveNav               string
+	Section                 string
+	PageTitle               string
+	Rail                    adminRailData
 	CSRF                    string
 	Role                    string
 	WorkspaceID             string
@@ -39,16 +73,24 @@ type adminView struct {
 	IsOperator              bool
 	IsOwner                 bool
 	Sources                 []sqlite.SourceRecord
+	SourceGroups            []adminSourceGroup
 	Tokens                  []sqlite.SourceToken
 	APITokens               []apiTokenView
 	TotalSources            int
 	ActiveSources           int
 	RevokedSources          int
 	TotalTokens             int
+	RenderedTokens          int
 	ActiveTokens            int
+	DrainingTokens          int
+	ActiveAPITokens         int
 	SourcesTruncated        bool
 	TokensTruncated         bool
 	Diag                    *sqlite.StoreDiagnostics
+	DiskUsedPct             int
+	ReaderUsedPct           int
+	WALFramesPct            int
+	WriterQueuePct          int
 	IngestAccepted          int64
 	IngestRejected          int64
 	IngestDeduped           int64
@@ -78,12 +120,43 @@ func (s *Server) requireOperator(w http.ResponseWriter, r *http.Request) (sqlite
 	return sess, true
 }
 
+func (s *Server) adminIndexGET(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireOperator(w, r); !ok {
+		return
+	}
+	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
+}
+
 func (s *Server) adminSourcesGET(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.requireOperator(w, r)
 	if !ok {
 		return
 	}
 	s.renderAdminSources(w, r, sess, "", "", "", "", http.StatusOK)
+}
+
+func (s *Server) adminIngestGET(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireOperator(w, r)
+	if !ok {
+		return
+	}
+	s.renderAdminPage(w, r, sess, adminView{Section: "ingest"}, http.StatusOK)
+}
+
+func (s *Server) adminTokensGET(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireOperator(w, r)
+	if !ok {
+		return
+	}
+	s.renderAdminPage(w, r, sess, adminView{Section: "tokens"}, http.StatusOK)
+}
+
+func (s *Server) adminHealthGET(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireOperator(w, r)
+	if !ok {
+		return
+	}
+	s.renderAdminPage(w, r, sess, adminView{Section: "health"}, http.StatusOK)
 }
 
 func (s *Server) adminSourcesPOST(w http.ResponseWriter, r *http.Request) {
@@ -306,23 +379,82 @@ func (s *Server) adminAPITokenRevokePOST(w http.ResponseWriter, r *http.Request)
 		s.writeAdminStoreErr(w, err)
 		return
 	}
-	s.renderAdminSources(w, r, sess, "API token revoked.", "", "", "", http.StatusOK)
+	s.renderAdminPage(w, r, sess, adminView{
+		Section: "tokens",
+		Notice:  "API token revoked.",
+	}, http.StatusOK)
 }
 
 func formatMicroTime(micro int64) string {
 	return time.UnixMicro(micro).UTC().Format("2006-01-02 15:04:05 UTC")
 }
 
-func buildAPITokenViews(tokens []sqlite.APIToken, nowMicro int64) []apiTokenView {
+func formatMicroDate(micro int64) string {
+	return time.UnixMicro(micro).UTC().Format("2006-01-02")
+}
+
+func formatRemainingMicro(expMicro, nowMicro int64) string {
+	sec := (expMicro - nowMicro) / 1_000_000
+	if sec <= 0 {
+		return "expired"
+	}
+	if sec < 60 {
+		return fmt.Sprintf("in %ds", sec)
+	}
+	if sec < 3600 {
+		return fmt.Sprintf("in %dm", sec/60)
+	}
+	if sec < 86400 {
+		return fmt.Sprintf("in %dh %dm", sec/3600, (sec%3600)/60)
+	}
+	return fmt.Sprintf("in %dd", sec/86400)
+}
+
+func clampPct(v int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+func healthAlarmSummary(sd *sqlite.StoreDiagnostics) (bool, string) {
+	if sd == nil {
+		return false, ""
+	}
+	var parts []string
+	if sd.DiskGuardActive {
+		parts = append(parts, "Disk Guard active (new writes paused)")
+	}
+	if sd.WALHardCapActive {
+		parts = append(parts, "WAL hard cap active")
+	}
+	if sd.RetentionAlarm {
+		parts = append(parts, "Retention cleanup lagging")
+	}
+	if len(parts) == 0 {
+		return false, ""
+	}
+	return true, strings.Join(parts, " · ")
+}
+
+func buildAPITokenViews(tokens []sqlite.APIToken, nowMicro int64) ([]apiTokenView, int) {
 	out := make([]apiTokenView, 0, len(tokens))
+	active := 0
 	for _, tok := range tokens {
 		av := apiTokenView{
-			TokenID:   tok.TokenID,
-			Name:      tok.Name,
-			Scope:     tok.Scope,
-			CreatedAt: formatMicroTime(tok.CreatedAt),
-			ExpiresAt: "never",
-			Status:    "active",
+			TokenID:    tok.TokenID,
+			Name:       tok.Name,
+			Scope:      tok.Scope,
+			CreatedAt:  formatMicroTime(tok.CreatedAt),
+			LastUsedAt: "never",
+			ExpiresAt:  "never",
+			Status:     "active",
+		}
+		if tok.LastUsedAt != nil {
+			av.LastUsedAt = formatMicroTime(*tok.LastUsedAt)
 		}
 		if tok.ExpiresAt != nil {
 			av.ExpiresAt = formatMicroTime(*tok.ExpiresAt)
@@ -333,14 +465,58 @@ func buildAPITokenViews(tokens []sqlite.APIToken, nowMicro int64) []apiTokenView
 			av.Revoked = true
 		case tok.ExpiresAt != nil && *tok.ExpiresAt <= nowMicro:
 			av.Status = "expired"
+		default:
+			active++
 		}
 		out = append(out, av)
 	}
-	return out
+	return out, active
+}
+
+func buildSourceGroups(sources []sqlite.SourceRecord, tokens []sqlite.SourceToken, nowMicro int64) ([]adminSourceGroup, int) {
+	groups := make([]adminSourceGroup, len(sources))
+	byID := make(map[string]int, len(sources))
+	for i, src := range sources {
+		groups[i] = adminSourceGroup{Source: src}
+		byID[src.ID] = i
+	}
+	drainingTotal := 0
+	for _, tok := range tokens {
+		idx, ok := byID[tok.SourceID]
+		if !ok {
+			continue
+		}
+		tv := sourceTokenView{
+			TokenID:   tok.TokenID,
+			Label:     tok.Label,
+			CreatedAt: formatMicroDate(tok.CreatedAt),
+			Status:    "active",
+		}
+		switch {
+		case tok.RevokedAt != nil:
+			tv.Status = "revoked"
+			tv.Revoked = true
+		case tok.ExpiresAt != nil && *tok.ExpiresAt <= nowMicro:
+			tv.Status = "expired"
+			tv.Expired = true
+		case tok.ExpiresAt != nil:
+			tv.Status = "draining"
+			tv.Draining = true
+			tv.ExpiresAt = formatRemainingMicro(*tok.ExpiresAt, nowMicro)
+			groups[idx].ActiveTokens++
+			groups[idx].DrainingCount++
+			drainingTotal++
+		default:
+			groups[idx].ActiveTokens++
+		}
+		groups[idx].Tokens = append(groups[idx].Tokens, tv)
+	}
+	return groups, drainingTotal
 }
 
 func (s *Server) renderAdminSources(w http.ResponseWriter, r *http.Request, sess sqlite.Session, notice, minted, mintedID, mintedSrc string, status int) {
 	s.renderAdminPage(w, r, sess, adminView{
+		Section:     "sources",
 		Notice:      notice,
 		MintedToken: minted,
 		MintedID:    mintedID,
@@ -350,6 +526,7 @@ func (s *Server) renderAdminSources(w http.ResponseWriter, r *http.Request, sess
 
 func (s *Server) renderAdminSourcesWithAPIToken(w http.ResponseWriter, r *http.Request, sess sqlite.Session, notice, minted, mintedID, mintedName, mintedScope string, status int) {
 	s.renderAdminPage(w, r, sess, adminView{
+		Section:             "tokens",
 		Notice:              notice,
 		MintedAPIToken:      minted,
 		MintedAPITokenID:    mintedID,
@@ -358,7 +535,23 @@ func (s *Server) renderAdminSourcesWithAPIToken(w http.ResponseWriter, r *http.R
 	}, status)
 }
 
+func adminPageTitle(section string) string {
+	switch section {
+	case "ingest":
+		return "Ledge - Admin · Ingest Setup"
+	case "tokens":
+		return "Ledge - Admin · API Tokens"
+	case "health":
+		return "Ledge - Admin · SQLite Health"
+	default:
+		return "Ledge - Admin · Sources"
+	}
+}
+
 func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sqlite.Session, v adminView, status int) {
+	if v.Section == "" {
+		v.Section = "sources"
+	}
 	sources, err := s.store.ListWorkspaceSources(r.Context(), sess.WorkspaceID)
 	if err != nil {
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
@@ -374,6 +567,7 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 		safeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Storage unavailable", true)
 		return
 	}
+	nowMicro := s.store.AuthNow().UTC().UnixMicro()
 	totalSources := len(sources)
 	activeSources := 0
 	revokedSources := 0
@@ -392,7 +586,7 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 	totalTokens := len(tokens)
 	activeTokens := 0
 	for _, tok := range tokens {
-		if tok.RevokedAt == nil {
+		if tok.RevokedAt == nil && (tok.ExpiresAt == nil || *tok.ExpiresAt > nowMicro) {
 			activeTokens++
 		}
 	}
@@ -401,7 +595,18 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 		tokens = tokens[:maxAdminRenderedTokens]
 		tokensTruncated = true
 	}
-	v.ActiveNav = "sources"
+	apiViews, activeAPITokens := buildAPITokenViews(apiTokens, nowMicro)
+	sourceGroups, drainingTokens := buildSourceGroups(sources, tokens, nowMicro)
+
+	var passkeyCount int
+	if sess.Issuer == "owner" {
+		if keys, kerr := s.store.ListOwnerPasskeys(r.Context(), sess.Subject); kerr == nil {
+			passkeyCount = len(keys)
+		}
+	}
+
+	v.ActiveNav = "admin"
+	v.PageTitle = adminPageTitle(v.Section)
 	v.CSRF = sess.CSRF
 	v.Role = sess.Role
 	v.WorkspaceID = sess.WorkspaceID
@@ -409,18 +614,44 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 	v.IsOperator = sess.Role == sqlite.RoleOperator
 	v.IsOwner = sess.Issuer == "owner"
 	v.Sources = sources
+	v.SourceGroups = sourceGroups
 	v.Tokens = tokens
 	v.TotalSources = totalSources
 	v.ActiveSources = activeSources
 	v.RevokedSources = revokedSources
 	v.TotalTokens = totalTokens
+	v.RenderedTokens = len(tokens)
 	v.ActiveTokens = activeTokens
+	v.DrainingTokens = drainingTokens
+	v.ActiveAPITokens = activeAPITokens
 	v.SourcesTruncated = sourcesTruncated
 	v.TokensTruncated = tokensTruncated
-	v.APITokens = buildAPITokenViews(apiTokens, s.store.AuthNow().UTC().UnixMicro())
+	v.APITokens = apiViews
 	if sd, derr := s.store.Diagnostics(r.Context()); derr == nil {
 		sdCopy := sd
 		v.Diag = &sdCopy
+		if sd.TotalDiskBytes > 0 {
+			v.DiskUsedPct = clampPct(100 - int(math.Round(sd.FreeDiskPercent)))
+		}
+		if sd.ReadersOpen > 0 {
+			v.ReaderUsedPct = clampPct(sd.ReadersInUse * 100 / sd.ReadersOpen)
+		}
+		if sd.WALLogFrames > 0 {
+			v.WALFramesPct = clampPct(int(sd.WALCheckpointedFrames * 100 / sd.WALLogFrames))
+		} else {
+			v.WALFramesPct = 100
+		}
+		v.WriterQueuePct = clampPct(sd.WriterQueuedJobs * 100 / 64)
+	}
+	alarmOn, alarmMsg := healthAlarmSummary(v.Diag)
+	v.Rail = adminRailData{
+		ActiveSection:   v.Section,
+		ActiveSources:   activeSources,
+		ActiveAPITokens: activeAPITokens,
+		PasskeyCount:    passkeyCount,
+		IsOwner:         v.IsOwner,
+		HealthAlarm:     alarmOn,
+		HealthAlarmMsg:  alarmMsg,
 	}
 	wd := s.wsDiag(sess.WorkspaceID)
 	v.IngestAccepted = wd.ingestAccepted.Load()
@@ -433,6 +664,7 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 		// Preserve the one-time minted token banner if list rendering ever overflows.
 		if v.MintedToken != "" || v.MintedAPIToken != "" {
 			v.Sources = nil
+			v.SourceGroups = nil
 			v.Tokens = nil
 			v.APITokens = nil
 			v.SourcesTruncated = totalSources > 0

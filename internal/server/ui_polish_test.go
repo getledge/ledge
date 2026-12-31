@@ -39,7 +39,7 @@ func TestRoleAwareHeaderNavLogoutAndEmptyState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Operator on /investigate: sees Sources link, workspace & role badges, logout form, Save & Delete view controls.
+	// Operator on /investigate: sees Admin link, workspace & role badges, logout form, Save & Delete view controls.
 	opClient, opCSRF, st := oidcSignIn(t, ts, origin, idp, "sub_op_nav", "RS256")
 	if st != http.StatusOK {
 		t.Fatalf("op login: %d", st)
@@ -54,7 +54,7 @@ func TestRoleAwareHeaderNavLogoutAndEmptyState(t *testing.T) {
 	for _, want := range []string{
 		`href="/investigate">Ledge</a>`,
 		`href="/investigate">Investigate</a>`,
-		`href="/admin/sources">Sources</a>`,
+		`href="/admin/sources">Admin</a>`,
 		`class="badge nav-ws"`,
 		`ws_demo_a`,
 		`class="badge nav-role"`,
@@ -80,7 +80,7 @@ func TestRoleAwareHeaderNavLogoutAndEmptyState(t *testing.T) {
 	for _, want := range []string{
 		`href="/investigate">Ledge</a>`,
 		`href="/investigate">Investigate</a>`,
-		`href="/admin/sources">Sources</a>`,
+		`href="/admin/sources">Admin</a>`,
 		`ws_demo_a`,
 		`operator`,
 		`action="/logout"`,
@@ -447,6 +447,9 @@ func TestFaviconAssetsAndLinks(t *testing.T) {
 		{client, "/investigate"},
 		{client, "/errors"},
 		{client, "/admin/sources"},
+		{client, "/admin/ingest"},
+		{client, "/admin/tokens"},
+		{client, "/admin/health"},
 	} {
 		resp, err := tc.c.Get(origin + tc.path)
 		if err != nil {

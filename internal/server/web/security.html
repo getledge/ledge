@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin">
-<title>Ledge - Security &amp; Passkeys</title>
+<title>Ledge - Admin · Passkeys</title>
 <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="stylesheet" href="/assets/style.css">
@@ -15,10 +15,13 @@
 <a class="skiplink" href="#security-main">Skip to main content</a>
 {{template "topbar" .}}
 <main id="security-main" tabindex="-1">
-<div class="page-shell">
+<div class="admin-shell">
+{{template "admin-rail" .Rail}}
+<div class="admin-main">
+{{template "admin-alarm-bar" .Rail}}
 <div class="page-head">
 <div>
-<h2 class="page-title">Security &amp; Passkeys</h2>
+<h2 class="page-title">Passkeys &amp; Owner 2FA</h2>
 <p class="page-sub">Every sign-in requires both your password and a verified passkey. Register a backup device so you are never locked out.</p>
 </div>
 <span class="badge b-ok"><span class="dot dot-ok" aria-hidden="true"></span>2FA Passkey Enforced</span>
@@ -102,6 +105,7 @@
 {{end}}
 </div>
 </section>
+</div>
 </div>
 </div>
 </main>

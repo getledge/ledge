@@ -9,7 +9,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/scott/ledge/internal/mcp"
+	"github.com/getledge/ledge/internal/mcp"
 )
 
 // Version is the CLI/MCP server build version reported by `ledge mcp` in

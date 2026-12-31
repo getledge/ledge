@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 // attrNode is one typed attribute row in the detail panel.

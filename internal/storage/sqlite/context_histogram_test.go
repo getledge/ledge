@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 func commitSyntheticBatch(t *testing.T, s *Store, scope model.Scope, batchNum int, events []model.Event) int64 {

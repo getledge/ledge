@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/getledge/ledge/internal/model"
 	"github.com/mattn/go-sqlite3"
-	"github.com/scott/ledge/internal/model"
 )
 
 const (

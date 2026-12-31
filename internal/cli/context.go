@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 const (

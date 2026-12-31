@@ -9,9 +9,9 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/getledge/ledge/internal/alerts"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 	"github.com/go-webauthn/webauthn/webauthn"
-	"github.com/scott/ledge/internal/alerts"
-	"github.com/scott/ledge/internal/storage/sqlite"
 )
 
 // OIDCConfig configures operator-chosen OIDC Authorization Code + PKCE identity.

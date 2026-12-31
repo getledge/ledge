@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 func openAlertTestStore(t *testing.T) (*Store, string) {

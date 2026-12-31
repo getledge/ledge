@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/scott/ledge/internal/server"
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/server"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 func TestOTLPServiceSafeDisable(t *testing.T) {

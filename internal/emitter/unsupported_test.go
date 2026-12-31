@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 // The endpoint path selects the envelope. The canonical native route is a

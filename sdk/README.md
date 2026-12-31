@@ -1,4 +1,4 @@
-# Ledge Go SDK (`github.com/scott/ledge/sdk`)
+# Ledge Go SDK (`getledge.dev/sdk`)
 
 Zero-dependency pure-Go client for shipping structured logs, HTTP request traces, and grouped errors to a Ledge server over `POST /api/v1/batches`.
 

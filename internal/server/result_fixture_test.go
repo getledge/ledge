@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/model"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 func seedResultBytes(t *testing.T, store *sqlite.Store, count int, message string) model.Query {

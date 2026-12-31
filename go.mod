@@ -1,4 +1,4 @@
-module github.com/scott/ledge
+module github.com/getledge/ledge
 
 go 1.27.3
 

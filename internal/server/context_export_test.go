@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/model"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 func commitServerNativeBatch(t *testing.T, store *sqlite.Store, scope model.Scope, batchNum int, events []model.Event) {

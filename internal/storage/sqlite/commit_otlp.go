@@ -8,7 +8,7 @@ import (
 	mrand "math/rand/v2"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 // CommitOTLP admits a validated logs-only OTLP batch onto the single writer

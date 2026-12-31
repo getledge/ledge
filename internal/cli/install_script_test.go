@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/scott/ledge/internal/cli"
+	"github.com/getledge/ledge/internal/cli"
 )
 
 func repoRootFromCLI(t *testing.T) string {

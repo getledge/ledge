@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 var ErrNotFound = errors.New("not found")

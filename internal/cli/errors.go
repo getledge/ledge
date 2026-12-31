@@ -13,7 +13,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 var errorIssueIDRe = regexp.MustCompile(`^err_[0-9a-f]{16}$`)

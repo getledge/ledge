@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/alerts"
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/alerts"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 func startOIDCServerWithAlerts(t *testing.T, store *sqlite.Store, idp *mockIDP, eng *alerts.Engine) (*httptest.Server, string) {

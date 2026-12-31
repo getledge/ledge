@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/model"
 )
 
 func commitPredEvent(t *testing.T, store *Store, scope model.Scope, n int, when time.Time, msg, attrs string) {

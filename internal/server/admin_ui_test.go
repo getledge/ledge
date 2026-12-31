@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/storage/sqlite"
 )
 
 func TestAdminConsoleLeftRailRoutesAndRBAC(t *testing.T) {

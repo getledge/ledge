@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scott/ledge/internal/cli"
-	"github.com/scott/ledge/internal/model"
+	"github.com/getledge/ledge/internal/cli"
+	"github.com/getledge/ledge/internal/model"
 )
 
 func TestCLIErrorsEndToEnd(t *testing.T) {

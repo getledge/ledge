@@ -1,6 +1,6 @@
 # Ledge
 
-**Ledge** is a self-hosted structured log investigation and error-tracking platform in a single Go binary backed by SQLite (`github.com/scott/ledge`).
+**Ledge** is a self-hosted structured log investigation and error-tracking platform in a single Go binary backed by SQLite (`github.com/getledge/ledge`).
 
 It is built for small-to-medium single-node deployments that want fast full-text and structured-attribute search, live tailing, trace correlation, grouped error triage, and headless CLI/API access without operating a distributed search cluster.
 
@@ -18,7 +18,7 @@ It is built for small-to-medium single-node deployments that want fast full-text
 - **End-to-End Trace Correlation**: Indexes W3C `trace_id` and `span_id` across ingest, search, error issues, CLI, and UI.
 - **Three Ways to Ingest Logs**:
   - **Vendor-neutral shipper (`ledge ship`)**: Tails `systemd-journald` units (`--unit`) or `--stdin` using the lightweight v1 JSON log contract below (with plain-text fallback), atomic `__CURSOR` checkpointing, redaction, and idempotent retries — zero dependencies added to your application.
-  - **Zero-dependency Go SDK (`github.com/scott/ledge/sdk`)**: Pure standard-library client (`CGO_ENABLED=0`, no external dependencies) that bridges `log/slog` and stdlib `log`, wraps HTTP handlers with W3C `traceparent` + panic/`5xx` capture, and runs as a safe no-op when unconfigured.
+  - **Zero-dependency Go SDK (`getledge.dev/sdk`)**: Pure standard-library client (`CGO_ENABLED=0`, no external dependencies) that bridges `log/slog` and stdlib `log`, wraps HTTP handlers with W3C `traceparent` + panic/`5xx` capture, and runs as a safe no-op when unconfigured.
   - **Scoped OTLP Logs (`POST /v1/logs`)**: Verified OpenTelemetry Go logs-only subset ([docs/OTLP.md](docs/OTLP.md)).
 - **Headless CLI, Built-in MCP Server (`POST /mcp` & `ledge mcp`) & JSON Read API (`/api/v1/*`)**: `ledge query`, `tail`, `detail`, `context`, `sources`, `views`, `diagnostics`, `errors`, and `mcp` (read-only stdio MCP server + remote Streamable HTTP `POST /mcp` endpoint for AI assistants, with opt-in triage) with deterministic exit codes (`--fail-on-match` for CI gates, `compact`/`jsonl`/`json` output for scripts and AI agents), backed by scoped read-only API tokens (`read` and `operator_read`).
 - **Single-Node Security & Operations**:
@@ -86,7 +86,7 @@ Services that want to stay completely decoupled from Ledge can simply emit **one
 
 ### Pre-Transmission Redaction & Bounds
 
-Before any event leaves the host via `ledge ship` (or `github.com/scott/ledge/sdk`):
+Before any event leaves the host via `ledge ship` (or `getledge.dev/sdk`):
 
 - **Sensitive keys dropped recursively** at every nesting depth when a key name contains (case-insensitive): `password`, `secret`, `token`, `authorization`, `cookie`, `header`, `body`, or `credential`.
 - **Literal secret scrubbing**: The source write token and any `--extra-secret` literals are replaced with `[REDACTED]` across `message`, attribute keys, and string values (including inside arrays).
@@ -138,7 +138,7 @@ printf '%s\n' '{"level":"INFO","msg":"synthetic startup check","attempt":1}' | \
   ledge ship --url http://127.0.0.1:8787 --token-file /tmp/ledge-state/write.token --stdin
 ```
 
-**Option B — Embedded zero-dependency Go SDK (`github.com/scott/ledge/sdk`):**
+**Option B — Embedded zero-dependency Go SDK (`getledge.dev/sdk`):**
 
 ```go
 ledgeClient, err := sdk.InitFromEnv("my-service")
@@ -181,7 +181,7 @@ ledge errors list --status open
 
 ### Product & Integration Guides
 - [Journald & stdin log shipper (`ledge ship`) & v1 JSON contract](docs/SHIPPER.md)
-- [Zero-dependency Go SDK (`github.com/scott/ledge/sdk`)](sdk/README.md) & [internal slog SDK guide](docs/SDK.md) (`examples/slogservice`)
+- [Zero-dependency Go SDK (`getledge.dev/sdk`)](sdk/README.md) & [internal slog SDK guide](docs/SDK.md) (`examples/slogservice`)
 - [Headless CLI client (`ledge query`, `tail`, `detail`, `context`, `errors`, ...)](docs/CLI.md)
 - [Built-in Read-Only MCP Server (`POST /mcp` & `ledge mcp`)](docs/MCP.md)
 - [Headless JSON Read API (`v1`)](docs/API.md)

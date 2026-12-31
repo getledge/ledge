@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/scott/ledge/internal/cli"
+	"github.com/getledge/ledge/internal/cli"
 )
 
 // Protocol and resource bounds for the NATIVE-V1 log shipper.

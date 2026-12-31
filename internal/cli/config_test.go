@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/scott/ledge/internal/cli"
+	"github.com/getledge/ledge/internal/cli"
 )
 
 func writePrivateConfigFile(t *testing.T, dir, name string, cfg any) string {

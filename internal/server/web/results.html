@@ -1,5 +1,5 @@
 {{define "results-body"}}
-<div id="results-region" data-fragment-kind="results" data-generation="{{.Generation}}" data-sequence="{{.Sequence}}"{{if .Detail}} hidden inert{{end}}>
+<div id="results-region" data-fragment-kind="results" data-generation="{{.Generation}}" data-sequence="{{.Sequence}}" data-live-eligible="{{if .LiveEligible}}1{{else}}0{{end}}" data-paged="{{if .PageCursor}}1{{else}}0{{end}}" data-live-received="{{.LiveReceived}}" data-live-id="{{.LiveIngest}}" data-live-as-of="{{.LiveAsOf}}"{{if .Detail}} hidden inert{{end}}>
 {{if and (not .SuppressResults) (not .Detail)}}
 {{if .Histogram}}
 <section class="card histogram-box" id="histogram-region" aria-label="Severity volume histogram">
@@ -86,10 +86,23 @@
 <div class="panel-header">
 <div class="panel-header-left">
 <h2 id="results-heading" tabindex="-1"{{if and (eq .Focus "results") (eq .OriginID "")}} autofocus{{end}}>Structured Log Events</h2>
-{{if .Rows}}<span class="meta-muted">Showing {{len .Rows}} · newest first</span>{{end}}
+<span id="live-status" class="live-status-pill" aria-live="polite" tabindex="-1" data-state="{{if .LiveState}}{{.LiveState}}{{else}}off{{end}}">{{if .LiveStatus}}{{.LiveStatus}}{{else}}Live is off.{{end}}</span>
+<span id="results-count" class="meta-muted"{{if not .Rows}} hidden{{end}}>Showing {{len .Rows}} · newest first</span>
 {{if and .Window (not .Histogram)}}<span class="window meta-muted">{{.Window}}</span>{{end}}
 </div>
 <div class="results-toolbar">
+<div class="live-controls" id="live-controls">
+<button type="button" id="btn-live-pause" class="btn-warn btn-xs" hidden>Pause</button>
+<button type="button" id="btn-live-resume" class="btn-accent btn-xs" hidden>Resume</button>
+<button type="button" id="btn-live-reconnect" class="btn-accent btn-xs" hidden>Reconnect</button>
+<a id="btn-search-gap" hidden href="#filters">Search gap</a>
+</div>
+<noscript>
+<form id="live-refresh" class="inline-form" method="POST" action="/investigate/search">
+{{template "context" .}}
+<button type="submit" id="btn-refresh" class="btn-secondary btn-xs" name="intent" value="search">Refresh</button>
+</form>
+</noscript>
 <form class="export-form" data-no-disable="true" method="POST" action="/investigate/export">
 {{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
 <input type="hidden" name="format" value="jsonl">
@@ -119,14 +132,14 @@
 {{end}}
 </div>
 </div>
+<noscript><p class="live-noscript">Live requires JavaScript. Use Refresh for historical search.</p></noscript>
 {{if .CLICommand}}
 <details class="cli-snippet">
 <summary>CLI command</summary>
 <pre id="cli-command">{{.CLICommand}}</pre>
 </details>
 {{end}}
-{{if .Rows}}
-<div class="log-table-head" aria-hidden="true">
+<div id="results-table-head" class="log-table-head" aria-hidden="true"{{if not .Rows}} hidden{{end}}>
 <span>Event Time (UTC)</span>
 <span>Severity</span>
 <span>Source</span>
@@ -135,7 +148,7 @@
 <form id="detail-form" method="POST" action="/investigate/detail" hx-post="/investigate/detail" hx-target="#detail-region" hx-swap="outerHTML" hx-sync="this:drop">
 {{if .PageCursor}}{{template "cursor-only" .}}{{else}}{{template "frozen" .}}{{end}}
 </form>
-<ul class="results log-rows">
+<ul id="results-rows" class="results log-rows"{{if not .Rows}} hidden{{end}}>
 {{range .Rows}}
 <li class="log-row" data-event-id="{{.EventID}}" data-ingest-id="{{.IngestID}}" data-severity="{{.SeverityNumber}}" data-time="{{.EventTime}}" data-source="{{.SourceID}}"{{if .TraceID}} data-trace-id="{{.TraceID}}"{{end}}>
 <time class="log-time" datetime="{{.EventTime}}">{{formatUTC .EventTime "15:04:05.000"}}</time>
@@ -147,19 +160,21 @@
 </li>
 {{end}}
 </ul>
-<div class="results-footer">
+<div id="results-footer" class="results-footer"{{if not .Rows}} hidden{{end}}>
 <span>Keyset-paginated on (event_time, ingest_id)</span>
 {{if .Window}}<span class="meta-muted">{{.Window}}</span>{{end}}
 </div>
-{{else if .NoEvents}}
-<div class="empty-state">
+{{if not .Rows}}
+{{if .NoEvents}}
+<div id="results-empty" class="empty-state">
 <p>No events in this window</p>
 {{if and .SourcesOK (not .Sources) .IsOperator}}<p><a href="/admin/sources">Register source</a></p>{{end}}
 </div>
 {{else}}
-<div class="empty-state">
+<div id="results-empty" class="empty-state">
 <p>No matching events</p>
 </div>
+{{end}}
 {{end}}
 </section>
 {{end}}

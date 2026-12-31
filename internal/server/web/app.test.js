@@ -447,7 +447,7 @@ test('submit disables the submitter after the turn', () => {
   assert.strictEqual(first.disabled, false);
 });
 
-function liveEnv() {
+function liveEnv(setup) {
   const elements = {};
   const listeners = { capture: {}, bubble: {} };
   const htmxListeners = {};
@@ -519,12 +519,28 @@ function liveEnv() {
     if (node.id) elements[node.id] = node;
     return node;
   }
-  const panel = make('section', 'live-panel');
-  const status = make('p', 'live-status');
-  const rows = make('ul', 'live-rows');
+  const transport = make('div', 'live-transport');
+  const resultsRegion = make('div', 'results-region');
+  resultsRegion.setAttribute('data-live-eligible', '1');
+  resultsRegion.setAttribute('data-paged', '0');
+  const status = make('span', 'live-status');
+  const countEl = make('span', 'results-count');
+  countEl.hidden = true;
+  const tableHead = make('div', 'results-table-head');
+  tableHead.hidden = true;
+  const rows = make('ul', 'results-rows');
+  rows.hidden = true;
+  const footer = make('div', 'results-footer');
+  footer.hidden = true;
+  const empty = make('div', 'results-empty');
+  const detailRegion = make('div', 'detail-region');
   const incoming = make('div', 'live-incoming');
   const form = make('form', 'live-form');
   const filters = make('form', 'filters');
+  const timeSelect = make('select', 'time-select');
+  timeSelect.name = 'preset';
+  timeSelect.value = '15m';
+  filters.appendChild(timeSelect);
   const client = make('input', 'live-client');
   const gen = make('input', 'live-gen');
   gen.value = '1';
@@ -538,13 +554,16 @@ function liveEnv() {
   const resume = make('button', 'btn-live-resume');
   resume.hidden = true;
   make('button', 'btn-live-reconnect').hidden = true;
-  make('button', 'btn-live-start');
   make('a', 'btn-search-gap').hidden = true;
   make('div', 'live-ack');
-  panel.appendChild(status);
-  panel.appendChild(form);
-  panel.appendChild(rows);
-  panel.appendChild(incoming);
+  resultsRegion.appendChild(status);
+  resultsRegion.appendChild(countEl);
+  resultsRegion.appendChild(tableHead);
+  resultsRegion.appendChild(rows);
+  resultsRegion.appendChild(footer);
+  resultsRegion.appendChild(empty);
+  transport.appendChild(form);
+  transport.appendChild(incoming);
   const doc = {
     visibilityState: 'visible',
     getElementById: (id) => elements[id] || null,
@@ -574,6 +593,7 @@ function liveEnv() {
     clearTimeout() {}
   };
   sandbox.timers = [];
+  if (typeof setup === 'function') setup({ elements, doc, make, filters, resultsRegion, form, timeSelect });
   vm.runInNewContext(fs.readFileSync(APP_PATH, 'utf8'), sandbox);
   function fire(ev, target) {
     const e = { target, preventDefault() { e.defaultPrevented = true; } };
@@ -617,13 +637,19 @@ function liveEnv() {
     }
     incoming.appendChild(root);
   }
-  return { elements, doc, htmxListeners, processed, fire, sandbox, rows, status, pause, resume, client, gen, incoming, filters, form, xhr, request, batch, kicks, asOf };
+  return {
+    elements, doc, htmxListeners, processed, fire, sandbox, rows, status, pause, resume,
+    client, gen, incoming, filters, form, xhr, request, batch, kicks, asOf,
+    resultsRegion, detailRegion, timeSelect, tableHead, footer, empty, countEl
+  };
 }
 
-test('live polling backs off, pauses, dedups and prunes', () => {
+test('main view auto-starts live, reveals empty table, backs off, pauses, dedups and prunes', () => {
   const env = liveEnv();
   assert.strictEqual(env.client.value.length, 16);
-  env.fire('click', env.elements['btn-live-start']);
+  assert.ok(env.elements['live-start-trigger'], 'auto start trigger mounted on init');
+  assert.ok(env.kicks.includes('live-start-now'), 'auto start triggered on init');
+
   const start = env.xhr();
   assert.strictEqual(env.request('/investigate/live', 'start', start), false);
   env.elements['live-ack'].textContent = 'Live: Receiving';
@@ -631,18 +657,26 @@ test('live polling backs off, pauses, dedups and prunes', () => {
   env.elements['live-ack'].setAttribute('data-cursor-received', '100');
   env.elements['live-ack'].setAttribute('data-cursor-id', '9');
   env.htmxListeners['htmx:afterSwap']({ detail: { xhr: start, target: { id: 'live-ack' } } });
+  assert.strictEqual(env.elements['live-start-trigger'], undefined);
   const trig = env.elements['live-trigger'];
   assert.ok(trig, 'trigger mounted');
   assert.strictEqual(trig.getAttribute('hx-trigger'), 'every 1000ms, live-now');
   assert.strictEqual(trig.getAttribute('hx-sync'), '#live-trigger:drop');
   assert.strictEqual(trig.getAttribute('hx-vals'), '{"intent":"poll"}');
   assert.strictEqual(env.status.textContent, 'Live: Receiving');
+  assert.strictEqual(env.pause.hidden, false);
 
   env.batch([7, 7], false, { recv: '100', id: '11' });
   const one = env.xhr({ 'X-Live-Cursor-Received': '100', 'X-Live-Cursor-Id': '11', 'X-Live-Idle': '0' });
   assert.strictEqual(env.request('/investigate/live', 'poll', one), false);
   env.htmxListeners['htmx:afterSwap']({ detail: { xhr: one, target: { id: 'live-incoming' } } });
   assert.strictEqual(env.rows.children.length, 1);
+  assert.strictEqual(env.rows.hidden, false);
+  assert.strictEqual(env.tableHead.hidden, false);
+  assert.strictEqual(env.footer.hidden, false);
+  assert.strictEqual(env.empty.hidden, true);
+  assert.strictEqual(env.countEl.hidden, false);
+  assert.strictEqual(env.countEl.textContent, 'Showing 1 · newest first');
   assert.strictEqual(env.elements['live-cursor-id'].value, '11');
 
   env.rows.children.length = 0;
@@ -683,6 +717,7 @@ test('live polling backs off, pauses, dedups and prunes', () => {
   env.fire('scroll', env.rows);
   assert.strictEqual(env.elements['live-trigger'], undefined);
   assert.strictEqual(env.status.textContent, 'Live: Paused');
+  assert.strictEqual(env.resume.hidden, false);
   env.rows.scrollTop = 0;
   env.fire('scroll', env.rows);
   assert.ok(env.elements['live-trigger']);
@@ -695,7 +730,14 @@ test('live polling backs off, pauses, dedups and prunes', () => {
 
 test('a short page polls again and a finished request does not stick', () => {
   const env = liveEnv();
-  env.fire('click', env.elements['btn-live-start']);
+  const start = env.xhr();
+  assert.strictEqual(env.request('/investigate/live', 'start', start), false);
+  env.elements['live-ack'].textContent = 'Live: Receiving';
+  env.elements['live-ack'].setAttribute('data-state', 'receiving');
+  env.elements['live-ack'].setAttribute('data-cursor-received', '10');
+  env.elements['live-ack'].setAttribute('data-cursor-id', '1');
+  env.htmxListeners['htmx:afterSwap']({ detail: { xhr: start, target: { id: 'live-ack' } } });
+
   env.batch([8], false, { recv: '40', id: '8' });
   const behind = env.xhr({
     'X-Live-Idle': '0',
@@ -728,6 +770,46 @@ test('a short page polls again and a finished request does not stick', () => {
   assert.strictEqual(env.request('/investigate/live', 'resume', resumed), false);
 });
 
+test('custom window and older pages pause live as historical and resume returns to 15m', () => {
+  const env = liveEnv();
+  const start = env.xhr();
+  env.request('/investigate/live', 'start', start);
+  env.elements['live-ack'].textContent = 'Live: Receiving';
+  env.elements['live-ack'].setAttribute('data-state', 'receiving');
+  env.elements['live-ack'].setAttribute('data-cursor-received', '100');
+  env.elements['live-ack'].setAttribute('data-cursor-id', '9');
+  env.htmxListeners['htmx:afterSwap']({ detail: { xhr: start, target: { id: 'live-ack' } } });
+  assert.ok(env.elements['live-trigger']);
+
+  // Simulate search switching to custom historical window.
+  env.timeSelect.value = 'custom';
+  env.resultsRegion.setAttribute('data-live-eligible', '0');
+  const searchXhr = {
+    status: 200,
+    responseURL: 'http://localhost:8080/investigate/search',
+    getResponseHeader(h) {
+      if (h === 'Content-Type') return 'text/html';
+      if (h === 'X-Fragment-Kind') return 'results';
+      return '';
+    }
+  };
+  env.request('/investigate/search', 'filter', searchXhr);
+  env.htmxListeners['htmx:afterSwap']({ detail: { xhr: searchXhr } });
+  assert.strictEqual(env.elements['live-trigger'], undefined);
+  assert.strictEqual(env.status.textContent, 'Live: Paused (historical)');
+  assert.strictEqual(env.resume.hidden, false);
+
+  // Clicking Resume switches preset back to 15m and triggers search.
+  let searchClicks = 0;
+  const searchBtn = env.doc.createElement('button');
+  searchBtn.id = 'btn-search-implicit';
+  searchBtn.click = () => { searchClicks++; };
+  env.elements['btn-search-implicit'] = searchBtn;
+  env.fire('click', env.resume);
+  assert.strictEqual(env.timeSelect.value, '15m');
+  assert.strictEqual(searchClicks, 1);
+});
+
 test('filter term edits swap only filters-form without touching results or live', () => {
   const env = makeEnv();
   env.elements['results-region'].innerHTML = '<ul id="kept-results"></ul>';
@@ -756,16 +838,16 @@ test('filter term edits swap only filters-form without touching results or live'
   assert.strictEqual(env.elements['detail-region'].innerHTML, '<section id="kept-detail"></section>');
 });
 
-test('live start freezes trace_id filter into live-form', () => {
-  const env = liveEnv();
-  const traceInput = env.doc.createElement('input');
-  traceInput.id = 'f-trace-id';
-  traceInput.name = 'trace_id';
-  traceInput.value = '4bf92f3577b34da6a3ce929d0e0e4736';
-  env.filters.appendChild(traceInput);
-  env.elements['f-trace-id'] = traceInput;
+test('live auto-start freezes trace_id filter into live-form', () => {
+  const env = liveEnv(({ doc, elements, filters }) => {
+    const traceInput = doc.createElement('input');
+    traceInput.id = 'f-trace-id';
+    traceInput.name = 'trace_id';
+    traceInput.value = '4bf92f3577b34da6a3ce929d0e0e4736';
+    filters.appendChild(traceInput);
+    elements['f-trace-id'] = traceInput;
+  });
 
-  env.fire('click', env.elements['btn-live-start']);
   const frozen = env.form.querySelectorAll('input[name=trace_id]');
   assert.strictEqual(frozen.length, 1);
   assert.strictEqual(frozen[0].value, '4bf92f3577b34da6a3ce929d0e0e4736');
@@ -831,25 +913,25 @@ test('clearProtected scrubs all protected forms and live-filter inputs', () => {
   assert.strictEqual(liveFilter2.removed, true);
 });
 
-test('live start freezes hidden exact_severity, exclude_term, and query bar into live-form', () => {
-  const env = liveEnv();
-  const sevHidden = env.doc.createElement('input');
-  sevHidden.type = 'hidden';
-  sevHidden.name = 'exact_severity';
-  sevHidden.value = '17';
-  env.filters.appendChild(sevHidden);
-  const exTerm = env.doc.createElement('input');
-  exTerm.name = 'exclude_term';
-  exTerm.value = 'healthcheck';
-  env.filters.appendChild(exTerm);
-  const qb = env.doc.createElement('input');
-  qb.id = 'f-query-bar';
-  qb.name = 'q';
-  qb.value = 'http.status>=500 -healthcheck';
-  env.filters.appendChild(qb);
-  env.elements['f-query-bar'] = qb;
+test('live auto-start freezes hidden exact_severity, exclude_term, and query bar into live-form', () => {
+  const env = liveEnv(({ doc, elements, filters }) => {
+    const sevHidden = doc.createElement('input');
+    sevHidden.type = 'hidden';
+    sevHidden.name = 'exact_severity';
+    sevHidden.value = '17';
+    filters.appendChild(sevHidden);
+    const exTerm = doc.createElement('input');
+    exTerm.name = 'exclude_term';
+    exTerm.value = 'healthcheck';
+    filters.appendChild(exTerm);
+    const qb = doc.createElement('input');
+    qb.id = 'f-query-bar';
+    qb.name = 'q';
+    qb.value = 'http.status>=500 -healthcheck';
+    filters.appendChild(qb);
+    elements['f-query-bar'] = qb;
+  });
 
-  env.fire('click', env.elements['btn-live-start']);
   const frozenSev = env.form.querySelectorAll('input[name=exact_severity]');
   assert.strictEqual(frozenSev.length, 1);
   assert.strictEqual(frozenSev[0].value, '17');

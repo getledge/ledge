@@ -305,7 +305,7 @@ func (s *Server) livePOST(w http.ResponseWriter, r *http.Request) {
 	}
 	switch intent {
 	case "start":
-		asOfOut = s.liveStart(w, r, sess, gen)
+		asOfOut = s.liveStart(w, r, sess, gen, cur)
 	case "resume":
 		behind, asOfOut = s.livePoll(w, r, sess, gen, cur, filter, asOf)
 	default:
@@ -313,12 +313,15 @@ func (s *Server) livePOST(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) liveStart(w http.ResponseWriter, r *http.Request, sess sqlite.Session, gen string) int64 {
+func (s *Server) liveStart(w http.ResponseWriter, r *http.Request, sess sqlite.Session, gen string, hint sqlite.LiveCursor) int64 {
 	asOf := s.now().UTC().UnixMicro()
-	cur, _, err := s.store.LiveTail(r.Context(), scopeFor(sess))
+	cur, wm, err := s.store.LiveTail(r.Context(), scopeFor(sess))
 	if err != nil {
 		s.writeLiveStoreErr(w, r, err)
 		return 0
+	}
+	if hint.IngestID > 0 && hint.IngestID <= wm && hint.ReceivedAt > 0 && hint.ReceivedAt <= asOf && asOf-hint.ReceivedAt <= liveCatchupWindow.Microseconds() {
+		cur = hint
 	}
 	if r.Header.Get("HX-Request") != "true" {
 		v := s.blankView(r, sess)

@@ -336,7 +336,7 @@ async function diag(send, session) {
         from: (document.getElementById('f-from') || {}).value || '',
         status: (document.getElementById('status') || {}).textContent || '',
         live: (document.getElementById('live-status') || {}).textContent || '',
-        liveRows: document.querySelectorAll('#live-rows li').length,
+        liveRows: document.querySelectorAll('#results-rows li').length,
         liveTrigger: !!document.getElementById('live-trigger'),
         generation: gens,
         sequence: seqs,
@@ -490,7 +490,6 @@ async function pressEnter(send, session, selector) {
 }
 
 async function runLatency(send, session, say) {
-  await clickId(send, session, 'btn-live-start');
   await waitFn(send, session, `document.getElementById('live-status') && document.getElementById('live-status').textContent === 'Live: Receiving' ? 'yes' : ''`);
   const samples = [];
   for (let i = 0; i < 20; i++) {
@@ -503,7 +502,7 @@ async function runLatency(send, session, say) {
     const t0 = Date.now();
     say('NEED_LATENCY ' + label);
     await nextLine();
-    await waitFn(send, session, `document.getElementById('live-rows') && document.getElementById('live-rows').textContent.includes(${JSON.stringify(label)}) ? 'yes' : ''`, 8000);
+    await waitFn(send, session, `document.getElementById('results-rows') && document.getElementById('results-rows').textContent.includes(${JSON.stringify(label)}) ? 'yes' : ''`, 8000);
     samples.push(Date.now() - t0);
   }
   samples.sort((a, b) => a - b);
@@ -571,6 +570,15 @@ async function main() {
     if (process.env.E2E_LATENCY === '1') {
       await runLatency(send, session, say);
     } else {
+    say('STEP auto-live-on-load');
+    await waitFn(send, session, `(() => {
+      if (document.getElementById('btn-live-start')) return '';
+      const st = document.getElementById('live-status');
+      if (!st || st.textContent !== 'Live: Receiving') return '';
+      if (!document.getElementById('live-trigger')) return '';
+      return document.querySelectorAll('#results-rows li').length > 0 ? 'yes' : '';
+    })()`, 10000);
+    if (await gapShown(send, session) !== 'hidden') throw new Error('search gap visible on initial auto-live load');
     say('STEP narrow');
     await metrics(send, session, 390, 844, true);
     const narrow = await ev(send, session, `document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 ? 'ok' : 'wide'`);
@@ -629,13 +637,14 @@ async function main() {
     await waitFn(send, session, `(() => {
       const region = document.getElementById('results-region');
       const preset = document.getElementById('time-select');
-      if (!region || !preset) return '';
+      const liveSt = document.getElementById('live-status');
+      if (!region || !preset || !liveSt) return '';
       if (document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')) return '';
       const txt = region.textContent || '';
-      return preset.value === 'custom' && txt.includes('synthetic hist-early') && !txt.includes('synthetic hist-late') ? 'yes' : '';
+      return preset.value === 'custom' && liveSt.textContent === 'Live: Paused (historical)' && !document.getElementById('live-trigger') && txt.includes('synthetic hist-early') && !txt.includes('synthetic hist-late') ? 'yes' : '';
     })()`);
 
-    // Change Time range preset back to 15m via change event (no Search button click) to zoom back out automatically.
+    // Change Time range preset back to 15m via change event (no Search button click) to zoom back out and resume live automatically.
     await ev(send, session, `(() => {
       const preset = document.getElementById('time-select');
       preset.focus();
@@ -644,10 +653,11 @@ async function main() {
     })()`);
     await waitFn(send, session, `(() => {
       const region = document.getElementById('results-region');
-      if (!region) return '';
+      const liveSt = document.getElementById('live-status');
+      if (!region || !liveSt) return '';
       if (document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')) return '';
       const txt = region.textContent || '';
-      return txt.includes('synthetic hist-early') && txt.includes('synthetic hist-late') ? 'yes' : '';
+      return liveSt.textContent === 'Live: Receiving' && document.getElementById('live-trigger') && txt.includes('synthetic hist-early') && txt.includes('synthetic hist-late') ? 'yes' : '';
     })()`);
 
     // Debounced input auto-search on #msg-term-1 restores checkout state without clicking Search and keeps focus on #msg-term-1.
@@ -843,7 +853,7 @@ async function main() {
 
     say('STEP live');
     await waitIdle(send, session);
-    if (await gapShown(send, session) !== 'hidden') throw new Error('search gap visible while live is off');
+    if (await gapShown(send, session) === 'visible') throw new Error('search gap visible before live gap');
     await ev(send, session, `(() => {
       document.getElementById('time-select').value = '15m';
       document.getElementById('severity-select').value = '1';
@@ -855,7 +865,7 @@ async function main() {
       const src = document.getElementById('source-select');
       for (const opt of src.options) opt.selected = opt.value === 'src_demo_api';
     })()`);
-    await clickId(send, session, 'btn-live-start');
+    await clickId(send, session, 'btn-search');
     await waitFn(send, session, `(() => {
       const st = document.getElementById('live-status');
       if (!st || st.textContent !== 'Live: Receiving') return '';
@@ -866,22 +876,29 @@ async function main() {
     if (await gapShown(send, session) !== 'hidden') throw new Error('search gap visible while receiving');
     say('NEED_LIVE');
     await nextLine();
-    await waitFn(send, session, `document.querySelectorAll('#live-rows li').length >= 12 && document.getElementById('live-rows').textContent.includes('synthetic live arrived') ? 'yes' : ''`, 12000);
+    await waitFn(send, session, `document.querySelectorAll('#results-rows li').length >= 12 && document.getElementById('results-rows').textContent.includes('synthetic live arrived') ? 'yes' : ''`, 12000);
     const dupes = await ev(send, session, `(() => {
-      const ids = [...document.querySelectorAll('#live-rows li')].map((el) => el.getAttribute('data-ingest-id'));
+      const ids = [...document.querySelectorAll('#results-rows li')].map((el) => el.getAttribute('data-ingest-id'));
       return new Set(ids).size === ids.length ? 'ok' : 'dup';
     })()`);
     if (dupes !== 'ok') throw new Error('live rows duplicated');
+    const liveOpenId = await ev(send, session, `(() => { const b = document.querySelector('#results-rows button[id^="live-event-"]'); return b ? b.id : ''; })()`);
+    if (!liveOpenId) throw new Error('no live-event open details button in main table');
+    await clickId(send, session, liveOpenId);
+    await waitFn(send, session, `document.getElementById('detail-heading') && !document.getElementById('live-trigger') ? 'yes' : ''`);
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, session);
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, session);
+    await waitFn(send, session, `document.getElementById('live-trigger') && document.getElementById('live-status').textContent === 'Live: Receiving' && document.activeElement && document.activeElement.id === ${JSON.stringify(liveOpenId)} ? 'yes' : ''`);
 
     say('STEP live-filter-terms');
-    const liveCountBefore = await ev(send, session, `document.querySelectorAll('#live-rows li').length`);
+    const liveCountBefore = await ev(send, session, `document.querySelectorAll('#results-rows li').length`);
     await clickId(send, session, 'btn-add-term');
     await waitFn(send, session, `(() => {
       if (!document.getElementById('msg-term-2')) return '';
       const st = document.getElementById('live-status');
       if (!st || st.textContent !== 'Live: Receiving') return '';
       if (!document.getElementById('live-trigger')) return '';
-      return document.querySelectorAll('#live-rows li').length >= ${liveCountBefore} ? 'yes' : '';
+      return document.querySelectorAll('#results-rows li').length >= ${liveCountBefore} ? 'yes' : '';
     })()`, 10000);
     await clickId(send, session, 'btn-remove-term-2');
     await waitFn(send, session, `(() => {
@@ -889,10 +906,10 @@ async function main() {
       const st = document.getElementById('live-status');
       if (!st || st.textContent !== 'Live: Receiving') return '';
       if (!document.getElementById('live-trigger')) return '';
-      return document.querySelectorAll('#live-rows li').length >= ${liveCountBefore} ? 'yes' : '';
+      return document.querySelectorAll('#results-rows li').length >= ${liveCountBefore} ? 'yes' : '';
     })()`, 10000);
     const scrollState = await ev(send, session, `(() => {
-      const rows = document.getElementById('live-rows');
+      const rows = document.getElementById('results-rows');
       if (!rows || rows.scrollHeight <= rows.clientHeight + 1) return 'short';
       rows.scrollTop = rows.scrollHeight;
       rows.dispatchEvent(new Event('scroll', { bubbles: false }));
@@ -903,16 +920,16 @@ async function main() {
     if (scrollState === 'still') throw new Error('scroll did not pause polling');
     if (scrollState === 'paused') {
       await ev(send, session, `(() => {
-        const rows = document.getElementById('live-rows');
+        const rows = document.getElementById('results-rows');
         rows.scrollTop = 0;
         rows.dispatchEvent(new Event('scroll', { bubbles: false }));
       })()`);
       await waitFn(send, session, `document.getElementById('live-trigger') && document.getElementById('live-status').textContent === 'Live: Receiving' ? 'yes' : ''`);
     }
     if (SHOT_DIR) {
-      await shotOf(send, session, 'live-receiving-desktop.png', '#live-panel');
+      await shotOf(send, session, 'live-receiving-desktop.png', '#results-region');
       await metrics(send, session, 390, 844, true);
-      await shotOf(send, session, 'live-receiving-390.png', '#live-panel');
+      await shotOf(send, session, 'live-receiving-390.png', '#results-region');
       await metrics(send, session, 1280, 900, false);
     }
     await clickId(send, session, 'btn-live-pause');
@@ -924,18 +941,18 @@ async function main() {
       return 'yes';
     })()`);
     if (SHOT_DIR) {
-      await shotOf(send, session, 'live-paused-desktop.png', '#live-panel');
+      await shotOf(send, session, 'live-paused-desktop.png', '#results-region');
       await metrics(send, session, 390, 844, true);
-      await shotOf(send, session, 'live-paused-390.png', '#live-panel');
+      await shotOf(send, session, 'live-paused-390.png', '#results-region');
       await metrics(send, session, 1280, 900, false);
     }
     say('NEED_LIVE_HOLD');
     await nextLine();
     await sleep(1200);
-    const held = await ev(send, session, `document.getElementById('live-rows').textContent.includes('synthetic live while paused') ? 'shown' : 'hidden'`);
+    const held = await ev(send, session, `document.getElementById('results-rows').textContent.includes('synthetic live while paused') ? 'shown' : 'hidden'`);
     if (held !== 'hidden') throw new Error('paused live showed a new row');
     await clickId(send, session, 'btn-live-resume');
-    await waitFn(send, session, `document.getElementById('live-rows').textContent.includes('synthetic live while paused') ? 'yes' : ''`, 12000);
+    await waitFn(send, session, `document.getElementById('results-rows').textContent.includes('synthetic live while paused') ? 'yes' : ''`, 12000);
     await clickId(send, session, 'btn-live-pause');
     await waitFn(send, session, `(() => {
       const st = document.getElementById('live-status');
@@ -951,17 +968,17 @@ async function main() {
     await waitFn(send, session, `document.getElementById('live-status') && document.getElementById('live-status').textContent === 'Live: Gap detected' ? 'yes' : ''`, 15000);
     if (await gapShown(send, session) !== 'visible') throw new Error('search gap hidden in the gap state');
     if (SHOT_DIR) {
-      await shotOf(send, session, 'live-gap-desktop.png', '#live-panel');
+      await shotOf(send, session, 'live-gap-desktop.png', '#results-region');
       await metrics(send, session, 390, 844, true);
-      await shotOf(send, session, 'live-gap-390.png', '#live-panel');
+      await shotOf(send, session, 'live-gap-390.png', '#results-region');
       await metrics(send, session, 1280, 900, false);
       await ev(send, session, `document.getElementById('live-cursor-received').value = 'nope'`);
       await clickId(send, session, 'btn-live-resume');
       await waitFn(send, session, `document.getElementById('live-status') && document.getElementById('live-status').textContent === 'Live: Query invalid' ? 'yes' : ''`, 10000);
       if (await gapShown(send, session) !== 'hidden') throw new Error('search gap visible on query invalid');
-      await shotOf(send, session, 'live-error-desktop.png', '#live-panel');
+      await shotOf(send, session, 'live-error-desktop.png', '#results-region');
       await metrics(send, session, 390, 844, true);
-      await shotOf(send, session, 'live-error-390.png', '#live-panel');
+      await shotOf(send, session, 'live-error-390.png', '#results-region');
       await metrics(send, session, 1280, 900, false);
     }
     const widths = [];
@@ -1024,7 +1041,13 @@ async function main() {
       redirect: 'manual'
     });
     if (second.status !== 303) throw new Error('second login status ' + second.status);
-    await clickId(send, session, 'btn-search');
+    const alreadyExpired = await ev(send, session, `(() => {
+      const el = document.getElementById('status');
+      return el && el.textContent.indexOf('Session expired.') === 0 ? 'yes' : '';
+    })()`);
+    if (!alreadyExpired) {
+      await clickId(send, session, 'btn-search');
+    }
     await waitFn(send, session, `(() => {
       if (location.pathname !== '/login') return '';
       const notice = document.getElementById('login-notice');

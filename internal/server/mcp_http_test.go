@@ -740,3 +740,32 @@ func TestMCPHTTPResponseSizeCapPreservesID(t *testing.T) {
 		t.Fatalf("string id = %s, want \"req-cap-1\" (raw=%s)", string(rpcResp.ID), string(raw))
 	}
 }
+
+func TestMCPHTTPToolCallAcceptsMeta(t *testing.T) {
+	env := setupMCPHTTPTestEnv(t, false)
+
+	res, raw := env.postMCP(t, env.readTok, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ledge_list_sources","arguments":{},"_meta":{"progressToken":"p-1"}}}`, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body=%s)", res.StatusCode, string(raw))
+	}
+	rpcResp := decodeRPC(t, raw)
+	if rpcResp.Error != nil {
+		t.Fatalf("unexpected JSON-RPC error: %+v", rpcResp.Error)
+	}
+	var callRes mcpToolCallEnvelope
+	if err := json.Unmarshal(rpcResp.Result, &callRes); err != nil {
+		t.Fatalf("decode tool result: %v", err)
+	}
+	if callRes.IsError {
+		t.Fatalf("expected successful tool call with _meta, got error: %+v", callRes)
+	}
+
+	res, raw = env.postMCP(t, env.readTok, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ledge_list_sources","_meta":"bad"}}`, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("non-object _meta status = %d, want 200", res.StatusCode)
+	}
+	rpcResp = decodeRPC(t, raw)
+	if rpcResp.Error == nil || rpcResp.Error.Code != mcp.CodeInvalidParams {
+		t.Fatalf("expected -32602 invalid params for non-object _meta, got %s", string(raw))
+	}
+}

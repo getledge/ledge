@@ -672,3 +672,35 @@ func TestHandleMessageDirect(t *testing.T) {
 		t.Fatalf("secret not redacted in HandleMessage: %s", string(resp))
 	}
 }
+
+func TestToolCallParamsMetaHandling(t *testing.T) {
+	fb := &fakeBackend{}
+	resps, _ := runSession(t, mcp.Config{Backend: fb},
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ledge_list_sources","arguments":{},"_meta":{"progressToken":"tok-1"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ledge_list_sources","_meta":{}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ledge_list_sources","_meta":null}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ledge_list_sources","_meta":"not-an-object"}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ledge_list_sources","_meta":[1,2]}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ledge_list_sources","_meta":42}}`,
+	)
+	if len(resps) != 6 {
+		t.Fatalf("got %d responses, want 6", len(resps))
+	}
+	for i := 0; i < 3; i++ {
+		if resps[i].Error != nil {
+			t.Fatalf("resp[%d] unexpected RPC error: %+v", i, resps[i].Error)
+		}
+		var tr toolResultPayload
+		if err := json.Unmarshal(resps[i].Result, &tr); err != nil {
+			t.Fatalf("decode resp[%d]: %v", i, err)
+		}
+		if tr.IsError {
+			t.Fatalf("resp[%d] expected success, got tool error: %+v", i, tr)
+		}
+	}
+	for i := 3; i < 6; i++ {
+		if resps[i].Error == nil || resps[i].Error.Code != mcp.CodeInvalidParams {
+			t.Fatalf("resp[%d] expected -32602 invalid params for non-object _meta, got %+v", i, resps[i])
+		}
+	}
+}

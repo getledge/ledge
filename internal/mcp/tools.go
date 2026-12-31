@@ -564,6 +564,9 @@ func (s *Server) handleToolCall(ctx context.Context, rawParams json.RawMessage) 
 	if strings.TrimSpace(params.Name) == "" {
 		return nil, &rpcError{Code: CodeInvalidParams, Message: "params.name is required"}
 	}
+	if meta := bytes.TrimSpace(params.Meta); len(meta) > 0 && !bytes.Equal(meta, []byte("null")) && meta[0] != '{' {
+		return nil, &rpcError{Code: CodeInvalidParams, Message: "invalid params: _meta must be a JSON object"}
+	}
 
 	// Verify tool exists and is enabled before decoding tool-specific args.
 	switch params.Name {

@@ -55,7 +55,13 @@ function makeEnv() {
   };
   const win = {
     addEventListener: () => {},
-    location: { origin: 'http://localhost:8080', reload: () => {} }
+    location: {
+      origin: 'http://localhost:8080',
+      href: 'http://localhost:8080/investigate',
+      replaced: [],
+      reload: () => {},
+      replace(url) { this.replaced.push(url); this.href = url; }
+    }
   };
   const sandbox = {
     document: doc,
@@ -264,6 +270,7 @@ test('auth denial: 401/403 fail closed, idempotent, no override', () => {
     assert.strictEqual(f.focusCount(), 1);
     assert.strictEqual(f.elements['status'].textContent, 'Session expired. ');
     assert.strictEqual(f.link().href, '/login');
+    assert.deepStrictEqual(f.sandbox.location.replaced, ['/login']);
     assert.strictEqual(f.elements['results-region'].innerHTML, '');
     assert.strictEqual(f.elements['detail-region'].innerHTML, '');
     assert.strictEqual(f.fields.csrf.value, '');
@@ -283,7 +290,24 @@ test('auth denial: 401/403 fail closed, idempotent, no override', () => {
     assert.strictEqual(f.elements['status'].textContent, 'Session expired. ');
     f.listeners['htmx:afterRequest']({ detail: { xhr: { status: 401, abort: () => {} } } });
     assert.strictEqual(f.focusCount(), 1);
+    assert.deepStrictEqual(f.sandbox.location.replaced, ['/login']);
   }
+});
+
+test('htmx:beforeOnLoad 401 scrubs DOM, redirects once, and cancels htmx swap/redirect', () => {
+  const f = focusFixture();
+  const xhr = f.start(401);
+  let prevented = false;
+  f.listeners['htmx:beforeOnLoad']({ detail: { xhr }, preventDefault: () => { prevented = true; } });
+  assert.strictEqual(prevented, true);
+  assert.strictEqual(f.elements['results-region'].innerHTML, '');
+  assert.strictEqual(f.elements['detail-region'].innerHTML, '');
+  assert.strictEqual(f.fields.csrf.value, '');
+  assert.deepStrictEqual(f.sandbox.location.replaced, ['/login']);
+  // Subsequent htmx:afterRequest is idempotent and does not redirect a second time.
+  f.listeners['htmx:afterRequest']({ detail: { xhr } });
+  assert.strictEqual(f.focusCount(), 1);
+  assert.deepStrictEqual(f.sandbox.location.replaced, ['/login']);
 });
 
 test('status notices hit the live node', () => {
@@ -1359,4 +1383,51 @@ test('left sidebar filter changes auto-search, preserve focus, validate partial 
   assert.strictEqual(submittedIntents.length, 6);
   env.listeners['htmx:afterSettle']({});
   assert.strictEqual(submittedIntents.length, 7);
+});
+
+test('passkey.js redirects to /login on 401 redirect and ignores foreign URLs', async () => {
+  const passkeySrc = fs.readFileSync('internal/server/web/passkey.js', 'utf8');
+  async function runCase(status, payload) {
+    const replaced = [];
+    const msgEl = { textContent: '' };
+    let onClick = null;
+    const btn = {
+      disabled: true,
+      getAttribute: (k) => (k === 'data-csrf' ? 'csrf123' : ''),
+      addEventListener: (ev, cb) => { if (ev === 'click') onClick = cb; }
+    };
+    const sandbox = {
+      window: {
+        PublicKeyCredential: function () {},
+        location: { replace(u) { replaced.push(u); } }
+      },
+      navigator: { credentials: { create: async () => { throw new Error('unexpected'); } } },
+      document: {
+        querySelector: (sel) => (sel === '[data-passkey-msg]' ? msgEl : sel === '[data-passkey-name]' ? { value: 'Key' } : null),
+        querySelectorAll: (sel) => (sel === '[data-passkey-register]' ? [btn] : [])
+      },
+      URLSearchParams,
+      Promise,
+      Error,
+      fetch: async () => ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => payload
+      })
+    };
+    vm.runInNewContext(passkeySrc, sandbox);
+    assert.strictEqual(btn.disabled, false);
+    onClick();
+    await new Promise((r) => setTimeout(r, 10));
+    return { replaced, msg: msgEl.textContent, disabled: btn.disabled };
+  }
+
+  const okRedir = await runCase(401, { error: 'Your session expired. Please sign in again.', redirect: '/login' });
+  assert.deepStrictEqual(okRedir.replaced, ['/login']);
+  assert.strictEqual(okRedir.msg, '');
+
+  const badRedir = await runCase(401, { error: 'Auth failed', redirect: '//evil.example/phish' });
+  assert.deepStrictEqual(badRedir.replaced, []);
+  assert.strictEqual(badRedir.msg, 'Auth failed');
+  assert.strictEqual(badRedir.disabled, false);
 });

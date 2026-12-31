@@ -18,6 +18,7 @@ type loginPageData struct {
 	OwnerAuth bool
 	OIDC      bool
 	Username  string
+	Notice    string
 	Error     string
 }
 
@@ -43,6 +44,7 @@ var loginTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
 {{else}}
 <p class="login-sub">Single-node structured logs &amp; error tracking</p>
 {{end}}
+{{if .Notice}}<p id="login-notice" class="notice-banner" role="status" aria-live="polite">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="login-error" role="alert">{{.Error}}</p>{{end}}
 {{if .OwnerAuth}}
 <form class="login-form" method="POST" action="/login">
@@ -67,6 +69,10 @@ var loginTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
 </body></html>`))
 
 func (s *Server) renderLogin(w http.ResponseWriter, status int, username, errMsg string) {
+	s.renderLoginWithNotice(w, status, username, "", errMsg)
+}
+
+func (s *Server) renderLoginWithNotice(w http.ResponseWriter, status int, username, notice, errMsg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
@@ -75,17 +81,19 @@ func (s *Server) renderLogin(w http.ResponseWriter, status int, username, errMsg
 		OwnerAuth: s.hasOwnerAuth,
 		OIDC:      s.oidc != nil,
 		Username:  username,
+		Notice:    notice,
 		Error:     errMsg,
 	})
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
+		notice := s.consumeNoticeCookie(w, r)
 		if _, err := s.readSession(r); err == nil {
 			http.Redirect(w, r, "/investigate", http.StatusSeeOther)
 			return
 		}
-		s.renderLogin(w, http.StatusOK, "", "")
+		s.renderLoginWithNotice(w, http.StatusOK, "", notice, "")
 		return
 	}
 

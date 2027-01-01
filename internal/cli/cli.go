@@ -27,6 +27,7 @@ var validPresets = map[string]struct{}{
 	"5m":  {},
 	"15m": {},
 	"1h":  {},
+	"12h": {},
 	"24h": {},
 }
 
@@ -278,7 +279,7 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.DurationVar(&since, "since", 15*time.Minute, "relative lookback duration (e.g. 15m, 1h, 24h)")
 	fs.StringVar(&fromStr, "from", "", "start timestamp (RFC3339 UTC)")
 	fs.StringVar(&toStr, "to", "", "end timestamp (RFC3339 UTC)")
-	fs.StringVar(&preset, "preset", "", "named relative preset (5m|15m|1h|24h)")
+	fs.StringVar(&preset, "preset", "", "named relative preset (5m|15m|1h|12h|24h)")
 	fs.StringVar(&view, "view", "", "saved view name")
 	fs.Var(&sources, "source", "filter by source_id (repeatable)")
 	fs.StringVar(&severityRaw, "severity", "", "minimum severity (TRACE|DEBUG|INFO|WARN|ERROR|FATAL or 1..24)")
@@ -376,7 +377,7 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 
 		case explicit["preset"]:
 			if _, ok := validPresets[preset]; !ok {
-				return printUsageError(stderr, "query", fmt.Errorf("invalid --preset %q: expected 5m|15m|1h|24h", preset))
+				return printUsageError(stderr, "query", fmt.Errorf("invalid --preset %q: expected 5m|15m|1h|12h|24h", preset))
 			}
 			req.Preset = preset
 

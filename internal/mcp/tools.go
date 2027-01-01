@@ -40,6 +40,7 @@ var (
 		"5m":  {},
 		"15m": {},
 		"1h":  {},
+		"12h": {},
 		"24h": {},
 	}
 	errorIssueIDRe = regexp.MustCompile(`^err_[0-9a-f]{16}$`)
@@ -107,7 +108,7 @@ func toolDefinitions(allowTriage bool) []toolDefinition {
 					"preset": map[string]any{
 						"type":        "string",
 						"description": "Relative lookback window preset (cannot be combined with from/to).",
-						"enum":        []string{"5m", "15m", "1h", "24h"},
+						"enum":        []string{"5m", "15m", "1h", "12h", "24h"},
 					},
 					"from": map[string]any{
 						"type":        "string",
@@ -628,7 +629,7 @@ func (s *Server) callQueryLogs(ctx context.Context, rawArgs json.RawMessage) (an
 		}
 		if args.Preset != "" {
 			if _, ok := validPresets[args.Preset]; !ok {
-				return s.toolErrorResult(fmt.Sprintf("invalid preset %q: expected 5m|15m|1h|24h", args.Preset)), nil
+				return s.toolErrorResult(fmt.Sprintf("invalid preset %q: expected 5m|15m|1h|12h|24h", args.Preset)), nil
 			}
 			if args.From != "" || args.To != "" {
 				return s.toolErrorResult("preset cannot be combined with from or to"), nil

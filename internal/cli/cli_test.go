@@ -777,3 +777,33 @@ func TestCLISecurityGuards(t *testing.T) {
 		t.Fatalf("env var fallback output missing src_demo_api: %s", out.String())
 	}
 }
+
+func TestCLIQuery12hPreset(t *testing.T) {
+	var gotPreset string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Preset string `json:"preset"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		gotPreset = body.Preset
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":1,"rows":[],"next_cursor":"","window":{"from":"2026-07-01T00:00:00Z","to":"2026-07-01T12:00:00Z"}}`))
+	}))
+	defer srv.Close()
+
+	tokFile := filepath.Join(t.TempDir(), "read.token")
+	if err := os.WriteFile(tokFile, []byte("ledge_ro_test_token_12h\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	code := cli.Run(context.Background(), []string{"query", "--url", srv.URL, "--token-file", tokFile, "--preset", "12h"}, &out, &errBuf)
+	if code != cli.ExitOK {
+		t.Fatalf("query --preset 12h: code=%d stderr=%s", code, errBuf.String())
+	}
+	if gotPreset != "12h" {
+		t.Fatalf("query --preset 12h sent %q, want 12h", gotPreset)
+	}
+}

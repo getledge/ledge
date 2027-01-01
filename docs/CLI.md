@@ -131,7 +131,7 @@ All headless subcommands accept the common connection flags:
 Runs a bounded historical search via `POST /api/v1/query`.
 
 Key flags:
-- Time window: `--since <duration>` (default `15m` when `--from`/`--to`/`--view`/`--preset`/`--cursor` are not set), `--from <RFC3339>`, `--to <RFC3339>`, `--preset <5m|15m|1h|24h>`
+- Time window: `--since <duration>` (default `15m` when `--from`/`--to`/`--view`/`--preset`/`--cursor` are not set), `--from <RFC3339>`, `--to <RFC3339>`, `--preset <5m|15m|1h|12h|24h>`
 - Saved view & pagination: `--view <name>`, `--limit <1..200>` (default `50`), `--cursor <token>`
 - Unified Query Bar: `--q <expr>` (single query string supporting bare words / `"quoted phrases"`, `-word` / `-"phrase"`, `level:WARN,ERROR`, `level>=WARN`, `source:src_demo_api`, `trace:<32-hex>`, `path=val`, `path!=val`, `path>n`, `path>=n`, `path<n`, `path<=n`, `path^=val`, `path~=val`, `path:*`, `-path:*`)
 - Filters: `--source <id>` (repeatable), `--severity <TRACE|DEBUG|INFO|WARN|ERROR|FATAL|1..24>` (minimum severity), `--exact-severity <LEVEL>` (repeatable or comma-separated exact OTel severity band filter), `--term <phrase>` (repeatable), `--exclude-term <phrase>` (repeatable; combined with `--term` max 8), `--trace-id <32-hex>`, `--pred <expr>` (repeatable)

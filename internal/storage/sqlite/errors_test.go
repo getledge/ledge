@@ -560,6 +560,26 @@ func TestExtractMultiLanguageStackFramesAndDialects(t *testing.T) {
 			wantType: "ERROR",
 			wantCul:  "billing",
 		},
+		{
+			name:     "non-rust ruby trace with timestamp and :: header is not hijacked by rust parser",
+			severity: 17,
+			message:  "record not found",
+			attrs: `{"exception.type":"ActiveRecord::RecordNotFound","exception.message":"missing","exception.stacktrace":` +
+				`"12:34:56 ActiveRecord::RecordNotFound\n` +
+				`/app/app/services/order_service.rb:42:in ` + "`save_order'" + `"}`,
+			wantType: "ActiveRecord::RecordNotFound",
+			wantCul:  "/app/app/services/order_service.rb:42:in `save_order'",
+		},
+		{
+			name:     "non-rust js trace with numeric status and :: header is not hijacked by rust parser",
+			severity: 17,
+			message:  "auth failed",
+			attrs: `{"exception.type":"AuthError","exception.message":"invalid","exception.stacktrace":` +
+				`"500: Auth::InvalidToken\n` +
+				`    at verifyToken (/app/dist/auth.js:12:4)"}`,
+			wantType: "AuthError",
+			wantCul:  "at verifyToken (/app/dist/auth.js:12:4)",
+		},
 	}
 
 	for _, tc := range cases {

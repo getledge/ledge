@@ -433,7 +433,7 @@ func extractRustFrame(lines []string) string {
 			hasRustSignal = true
 			break
 		}
-		if sym, ok := parseRustNumberedFrame(line); ok && (strings.Contains(sym, "::") || sym == "rust_begin_unwind") {
+		if idx, sym, ok := parseRustNumberedFrame(line); ok && (sym == "rust_begin_unwind" || (idx == 0 && strings.Contains(sym, "::"))) {
 			hasRustSignal = true
 			break
 		}
@@ -445,7 +445,7 @@ func extractRustFrame(lines []string) string {
 	var firstAny string
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		if sym, ok := parseRustNumberedFrame(line); ok {
+		if _, sym, ok := parseRustNumberedFrame(line); ok {
 			atPath := ""
 			if i+1 < len(lines) && strings.HasPrefix(lines[i+1], "at ") {
 				atPath = strings.TrimSpace(strings.TrimPrefix(lines[i+1], "at "))
@@ -475,21 +475,26 @@ func extractRustFrame(lines []string) string {
 	return firstAny
 }
 
-func parseRustNumberedFrame(line string) (string, bool) {
+func parseRustNumberedFrame(line string) (int, string, bool) {
 	colon := strings.IndexByte(line, ':')
 	if colon <= 0 || colon > 4 {
-		return "", false
+		return 0, "", false
 	}
+	if colon+1 >= len(line) || line[colon+1] != ' ' {
+		return 0, "", false
+	}
+	num := 0
 	for i := 0; i < colon; i++ {
 		if line[i] < '0' || line[i] > '9' {
-			return "", false
+			return 0, "", false
 		}
+		num = num*10 + int(line[i]-'0')
 	}
 	sym := strings.TrimSpace(line[colon+1:])
 	if sym == "" {
-		return "", false
+		return 0, "", false
 	}
-	return sym, true
+	return num, sym, true
 }
 
 func isRustRuntimeFrame(sym, atPath string) bool {

@@ -722,6 +722,26 @@ func TestParseMultiLanguageLoggerDialects(t *testing.T) {
 	if !strings.Contains(string(ev.Data), `"event":"order.created"`) || !strings.Contains(string(ev.Data), `"time":42`) {
 		t.Fatalf("expected non-timestamp time and event attr preserved, got: %s", ev.Data)
 	}
+
+	// Ensure unflattened Rust tracing fields.exception.* are promoted to top-level attributes
+	// and unrelated non-level level_name alongside Pino numeric level is preserved.
+	rustPanic := fmt.Sprintf(`{"timestamp":%q,"level":"ERROR","fields":{"message":"application panic","exception.type":"panic","exception.message":"index out of bounds","exception.stacktrace":"0: demo_api::run\n  at ./src/main.rs:10:5"},"target":"demo_api"}`, tsISO)
+	evRust, statusRust, _ := ParsePayload(rustPanic, JournaldMeta{}, ParseOptions{MinSeverity: 1, Now: func() time.Time { return now }})
+	if statusRust != ParseOK {
+		t.Fatalf("expected rust panic ParseOK, got %v", statusRust)
+	}
+	if !strings.Contains(string(evRust.Data), `"exception.type":"panic"`) || !strings.Contains(string(evRust.Data), `"exception.stacktrace"`) {
+		t.Fatalf("expected promoted exception.* attrs from fields, got: %s", evRust.Data)
+	}
+
+	pinoCustom := fmt.Sprintf(`{"level":30,"time":%d,"msg":"game stage","level_name":"dungeon_3"}`, epochMS)
+	evPino, statusPino, _ := ParsePayload(pinoCustom, JournaldMeta{}, ParseOptions{MinSeverity: 1, Now: func() time.Time { return now }})
+	if statusPino != ParseOK {
+		t.Fatalf("expected pino custom ParseOK, got %v", statusPino)
+	}
+	if !strings.Contains(string(evPino.Data), `"level_name":"dungeon_3"`) {
+		t.Fatalf("expected non-severity level_name preserved, got: %s", evPino.Data)
+	}
 }
 
 func TestBoundedQueueDropReasons(t *testing.T) {

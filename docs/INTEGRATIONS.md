@@ -107,11 +107,17 @@ export function parseTraceparent(header?: string | null): TraceCtx {
 import winston from "winston";
 import { traceStore } from "./logger";
 
-const attachTrace = winston.format((info) => {
+const ledgeFormat = winston.format((info) => {
   const ctx = traceStore.getStore();
   if (ctx) {
     info.trace_id = ctx.trace_id;
     info.span_id = ctx.span_id;
+  }
+  if (typeof info.stack === "string") {
+    info["exception.type"] ??= typeof info.name === "string" ? info.name : "Error";
+    info["exception.message"] ??= typeof info.message === "string" ? info.message : "";
+    info["exception.stacktrace"] = info.stack.slice(0, 6000);
+    delete info.stack;
   }
   return info;
 });
@@ -121,7 +127,7 @@ export const logger = winston.createLogger({
   format: winston.format.combine(
     winston.format.timestamp(),
     winston.format.errors({ stack: true }),
-    attachTrace(),
+    ledgeFormat(),
     winston.format.json(),
   ),
   transports: [new winston.transports.Console()],
@@ -357,6 +363,7 @@ use tracing_subscriber::EnvFilter;
 pub fn init_logging() {
     tracing_subscriber::fmt()
         .json()
+        .flatten_event(true)
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .with_current_span(true)
         .with_span_list(false)
@@ -523,7 +530,9 @@ Rails.application.configure do
   config.middleware.insert_before 0, LedgeTraceMiddleware
   logger = ActiveSupport::Logger.new($stdout)
   logger.formatter = LedgeJsonFormatter.new
-  config.logger = ActiveSupport::TaggedLogging.new(logger)
+  # Assign logger directly rather than wrapping in ActiveSupport::TaggedLogging,
+  # which coerces Hash/Exception payloads into strings before LedgeJsonFormatter runs.
+  config.logger = logger
   Rails.error.subscribe(LedgeErrorSubscriber.new)
 end
 ```
@@ -648,9 +657,10 @@ final class LedgeJsonFormatter extends JsonFormatter
 Call `LedgeContextProcessor::setTraceFromHeader($request->header('traceparent'))`
 in a global HTTP middleware.
 
-### Symfony (`config/packages/monolog.yaml`)
+### Symfony (`config/packages/monolog.yaml` & `config/services.yaml`)
 
 ```yaml
+# config/packages/monolog.yaml
 monolog:
   handlers:
     ledge:
@@ -658,6 +668,14 @@ monolog:
       path: "php://stderr"
       level: info
       formatter: App\Logging\LedgeJsonFormatter
+```
+
+```yaml
+# config/services.yaml
+services:
+  App\Logging\LedgeContextProcessor:
+    tags:
+      - { name: monolog.processor, handler: ledge }
 ```
 
 ### PHP-FPM Production Note

@@ -118,9 +118,15 @@ var (
 		"error.type":           {},
 		"error.message":        {},
 		"error.stack":          {},
+		"err":                  {},
+		"err.type":             {},
+		"err.message":          {},
+		"err.stack":            {},
 		"code.function":        {},
 		"code.filepath":        {},
 		"logger":               {},
+		"target":               {},
+		"channel":              {},
 	}
 
 	spanIDRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -292,6 +298,10 @@ func buildStructuredEvent(obj map[string]any, meta JournaldMeta, secrets []strin
 	msg := extractEventMessage(obj)
 	msg = scrubAndTruncate(msg, secrets, MaxMessageBytes)
 
+	// 3b. Promote Rust tracing-subscriber nested fields.exception.* / fields.error.* keys
+	// so stock unflattened JSON output populates Ledge /errors automatically.
+	promoteNestedErrorFields(obj)
+
 	// 4. Trace and span correlation extraction (top-level or Rust tracing span object).
 	// Never send span_id without a valid trace_id.
 	traceID, spanID := extractTraceAndSpan(obj)
@@ -431,6 +441,27 @@ func extractEventMessage(obj map[string]any) string {
 	return ""
 }
 
+func promoteNestedErrorFields(obj map[string]any) {
+	fields, ok := obj["fields"].(map[string]any)
+	if !ok || len(fields) == 0 {
+		return
+	}
+	for _, key := range []string{
+		"exception.type", "exception.message", "exception.stacktrace",
+		"error.type", "error.message", "error.stack",
+	} {
+		if val, exists := fields[key]; exists {
+			if _, already := obj[key]; !already {
+				obj[key] = val
+			}
+			delete(fields, key)
+		}
+	}
+	if len(fields) == 0 {
+		delete(obj, "fields")
+	}
+}
+
 func extractTraceAndSpan(obj map[string]any) (traceID, spanID *string) {
 	if rawTrace, ok := obj["trace_id"].(string); ok && model.ValidTraceID(rawTrace) {
 		t := rawTrace
@@ -545,8 +576,10 @@ func extractEventLevel(obj map[string]any, meta JournaldMeta) (int, string) {
 		case json.Number:
 			if num, text, parsed := parseNumericLevel(v); parsed {
 				delete(obj, "level")
-				if _, hasName := obj["level_name"].(string); hasName {
-					delete(obj, "level_name")
+				if ln, hasName := obj["level_name"].(string); hasName {
+					if _, _, validName := ParseLevelString(ln); validName {
+						delete(obj, "level_name")
+					}
 				}
 				return num, text
 			}

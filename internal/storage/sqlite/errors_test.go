@@ -466,3 +466,136 @@ func TestErrorIssueRetentionAndBackupRestoreSentinels(t *testing.T) {
 		t.Fatalf("remaining error issues after retention = %+v err=%v", remaining, err)
 	}
 }
+
+func TestExtractMultiLanguageStackFramesAndDialects(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		severity int
+		message  string
+		attrs    string
+		wantType string
+		wantCul  string
+	}{
+		{
+			name:     "python innermost user frame over uvicorn and site-packages",
+			severity: 17,
+			message:  "request failed",
+			attrs: `{"exception.type":"ValueError","exception.message":"invalid sku 42","exception.stacktrace":` +
+				`"Traceback (most recent call last):\n` +
+				`  File \"/venv/lib/python3.12/site-packages/uvicorn/protocols/http/h11_impl.py\", line 407, in run_asgi\n` +
+				`    result = await app(self.scope, self.receive, self.send)\n` +
+				`  File \"/app/orders.py\", line 88, in save_order\n` +
+				`    validate_sku(sku)\n` +
+				`  File \"/venv/lib/python3.12/site-packages/pydantic/main.py\", line 214, in __init__\n` +
+				`    raise ValueError('invalid sku 42')\n` +
+				`ValueError: invalid sku 42"}`,
+			wantType: "ValueError",
+			wantCul:  `File "/app/orders.py", line 88, in save_order`,
+		},
+		{
+			name:     "nodejs pino err object skips header parens and node internal frame",
+			severity: 17,
+			message:  "order save failed",
+			attrs: `{"err":{"type":"TypeError","message":"Cannot read properties of undefined (reading 'id')","stack":` +
+				`"TypeError: Cannot read properties of undefined (reading 'id')\n` +
+				`    at Object.openSync (node:fs:581:18)\n` +
+				`    at saveOrder (/app/dist/orders.js:42:12)\n` +
+				`    at Layer.handle (/app/node_modules/express/lib/router/layer.js:95:5)"}}`,
+			wantType: "TypeError",
+			wantCul:  "at saveOrder (/app/dist/orders.js:42:12)",
+		},
+		{
+			name:     "rust backtrace skips unwind frames and pairs symbol with source path",
+			severity: 21,
+			message:  "panic in worker",
+			attrs: `{"exception.type":"panic","exception.message":"index out of bounds","exception.stacktrace":` +
+				`"   0: std::backtrace_rs::backtrace::libunwind::trace\n` +
+				`             at /rustc/abcdef/library/std/src/backtrace.rs:105:5\n` +
+				`   1: core::panicking::panic_fmt\n` +
+				`             at /rustc/abcdef/library/core/src/panicking.rs:75:14\n` +
+				`   2: demo_api::orders::save_order\n` +
+				`             at ./src/orders.rs:88:12\n` +
+				`   3: demo_api::http::create_order\n` +
+				`             at ./src/http.rs:42:9"}`,
+			wantType: "panic",
+			wantCul:  "demo_api::orders::save_order (./src/orders.rs:88:12)",
+		},
+		{
+			name:     "ruby rails backtrace skips gem frames",
+			severity: 17,
+			message:  "ActiveRecord::RecordNotFound",
+			attrs: `{"exception.type":"ActiveRecord::RecordNotFound","exception.message":"Couldn't find Order","exception.stacktrace":` +
+				`"/usr/local/bundle/gems/activerecord-7.2.0/lib/active_record/core.rb:267:in ` + "`find'" + `\n` +
+				`/app/app/services/order_service.rb:42:in ` + "`save_order'" + `\n` +
+				`/app/app/controllers/orders_controller.rb:18:in ` + "`create'" + `"}`,
+			wantType: "ActiveRecord::RecordNotFound",
+			wantCul:  "/app/app/services/order_service.rb:42:in `save_order'",
+		},
+		{
+			name:     "php laravel trace skips vendor frames",
+			severity: 17,
+			message:  "checkout failed",
+			attrs: `{"exception.type":"RuntimeException","exception.message":"gateway timeout","exception.stacktrace":` +
+				`"#0 /app/vendor/laravel/framework/src/Illuminate/Http/Client/Response.php(120): throw()\n` +
+				`#1 /app/app/Services/OrderService.php(42): App\\Services\\OrderService->charge()\n` +
+				`#2 {main}"}`,
+			wantType: "RuntimeException",
+			wantCul:  `#1 /app/app/Services/OrderService.php(42): App\Services\OrderService->charge()`,
+		},
+		{
+			name:     "rust stackless error falls back to target culprit",
+			severity: 17,
+			message:  "upstream timeout",
+			attrs:    `{"target":"demo_api::orders"}`,
+			wantType: "ERROR",
+			wantCul:  "demo_api::orders",
+		},
+		{
+			name:     "php monolog stackless error falls back to channel culprit",
+			severity: 17,
+			message:  "queue worker failed",
+			attrs:    `{"channel":"billing"}`,
+			wantType: "ERROR",
+			wantCul:  "billing",
+		},
+		{
+			name:     "non-rust ruby trace with timestamp and :: header is not hijacked by rust parser",
+			severity: 17,
+			message:  "record not found",
+			attrs: `{"exception.type":"ActiveRecord::RecordNotFound","exception.message":"missing","exception.stacktrace":` +
+				`"12:34:56 ActiveRecord::RecordNotFound\n` +
+				`/app/app/services/order_service.rb:42:in ` + "`save_order'" + `"}`,
+			wantType: "ActiveRecord::RecordNotFound",
+			wantCul:  "/app/app/services/order_service.rb:42:in `save_order'",
+		},
+		{
+			name:     "non-rust js trace with numeric status and :: header is not hijacked by rust parser",
+			severity: 17,
+			message:  "auth failed",
+			attrs: `{"exception.type":"AuthError","exception.message":"invalid","exception.stacktrace":` +
+				`"500: Auth::InvalidToken\n` +
+				`    at verifyToken (/app/dist/auth.js:12:4)"}`,
+			wantType: "AuthError",
+			wantCul:  "at verifyToken (/app/dist/auth.js:12:4)",
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			info, ok := ExtractErrorInfo("src_demo_api", tc.severity, tc.message, json.RawMessage(tc.attrs))
+			if !ok {
+				t.Fatalf("ExtractErrorInfo returned ok=false")
+			}
+			if info.ExceptionType != tc.wantType {
+				t.Errorf("ExceptionType = %q, want %q", info.ExceptionType, tc.wantType)
+			}
+			if info.Culprit != tc.wantCul {
+				t.Errorf("Culprit = %q, want %q", info.Culprit, tc.wantCul)
+			}
+		})
+	}
+}

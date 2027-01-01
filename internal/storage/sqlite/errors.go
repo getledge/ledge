@@ -181,13 +181,16 @@ func ExtractErrorInfo(sourceID string, severity int, message string, rawAttrs js
 	errType, hasErrType := lookupAttrString(attrs, "error.type")
 	errStack, hasErrStack := lookupAttrString(attrs, "error.stack")
 	errMsg, _ := lookupAttrString(attrs, "error.message")
+	pinoErrType, hasPinoErrType := lookupAttrString(attrs, "err.type")
+	pinoErrStack, hasPinoErrStack := lookupAttrString(attrs, "err.stack")
+	pinoErrMsg, _ := lookupAttrString(attrs, "err.message")
 
-	hasStructured := hasExcType || hasExcMsg || hasExcStack || hasErrType || hasErrStack
+	hasStructured := hasExcType || hasExcMsg || hasExcStack || hasErrType || hasErrStack || hasPinoErrType || hasPinoErrStack
 	if severity < 17 && !hasStructured {
 		return ErrorInfo{}, false
 	}
 
-	exceptionType := firstNonEmpty(excType, errType)
+	exceptionType := firstNonEmpty(excType, errType, pinoErrType)
 	if exceptionType == "" {
 		if severity >= 21 {
 			exceptionType = "FATAL"
@@ -200,9 +203,9 @@ func ExtractErrorInfo(sourceID string, severity int, message string, rawAttrs js
 		exceptionType = "ERROR"
 	}
 
-	stacktrace := firstNonEmpty(excStack, errStack)
+	stacktrace := firstNonEmpty(excStack, errStack, pinoErrStack)
 
-	titleSrc := firstNonEmpty(excMsg, errMsg, message)
+	titleSrc := firstNonEmpty(excMsg, errMsg, pinoErrMsg, message)
 	title := firstNonEmptyLine(titleSrc)
 	title = truncateUTF8(sanitizeInline(title), maxErrorTitleBytes)
 	if title == "" {
@@ -214,7 +217,9 @@ func ExtractErrorInfo(sourceID string, severity int, message string, rawAttrs js
 		codeFunc, _ := lookupAttrString(attrs, "code.function")
 		loggerName, _ := lookupAttrString(attrs, "logger")
 		codeFile, _ := lookupAttrString(attrs, "code.filepath")
-		culprit = firstNonEmpty(codeFunc, loggerName, codeFile, sourceID)
+		rustTarget, _ := lookupAttrString(attrs, "target")
+		phpChannel, _ := lookupAttrString(attrs, "channel")
+		culprit = firstNonEmpty(codeFunc, loggerName, codeFile, rustTarget, phpChannel, sourceID)
 	}
 	culprit = truncateUTF8(sanitizeInline(culprit), maxErrorCulpritBytes)
 	if culprit == "" {
@@ -313,13 +318,42 @@ func extractTopStackFrame(stack string) string {
 	if strings.TrimSpace(stack) == "" {
 		return ""
 	}
-	lines := strings.Split(stack, "\n")
-	var fallback string
-	for _, raw := range lines {
+	rawLines := strings.Split(stack, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, raw := range rawLines {
 		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
+		if line != "" {
+			lines = append(lines, line)
 		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+
+	// 1. Python tracebacks list frames outermost-first; prefer the innermost app frame.
+	if frame := extractPythonFrame(lines); frame != "" {
+		return frame
+	}
+	// 2. PHP stack traces (#0 /app/Order.php(42): ...); prefer the first non-vendor frame.
+	if frame := extractPHPFrame(lines); frame != "" {
+		return frame
+	}
+	// 3. Rust backtraces (0: crate::fn / at ./src/main.rs:42:5); skip std/panic unwind frames.
+	if frame := extractRustFrame(lines); frame != "" {
+		return frame
+	}
+	// 4. Ruby backtraces (/app/orders.rb:42:in `save'); prefer the first non-gem frame.
+	if frame := extractRubyFrame(lines); frame != "" {
+		return frame
+	}
+	// 5. JS/TS stack traces (at fn (file.ts:42:12)); skip node: internals / node_modules when app frame exists.
+	if frame := extractJSFrame(lines); frame != "" {
+		return frame
+	}
+
+	// 6. Go, Java, and generic stack traces.
+	var fallback string
+	for _, line := range lines {
 		lower := strings.ToLower(line)
 		if strings.HasPrefix(lower, "traceback (most recent call last)") ||
 			strings.HasPrefix(lower, "goroutine ") ||
@@ -330,7 +364,6 @@ func extractTopStackFrame(stack string) string {
 		if fallback == "" {
 			fallback = line
 		}
-		// Prefer explicit stack frame lines across Go, JS/TS, Java, and Python.
 		if strings.HasPrefix(line, "at ") ||
 			strings.HasPrefix(line, "File ") ||
 			strings.Contains(line, ".go:") ||
@@ -338,11 +371,192 @@ func extractTopStackFrame(stack string) string {
 			strings.Contains(line, ".js:") ||
 			strings.Contains(line, ".ts:") ||
 			strings.Contains(line, ".java:") ||
-			strings.Contains(line, "(") && strings.Contains(line, ")") {
+			(strings.Contains(line, "(") && strings.Contains(line, ")")) {
 			return line
 		}
 	}
 	return fallback
+}
+
+func extractPythonFrame(lines []string) string {
+	var lastAny string
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		if !strings.HasPrefix(line, "File ") || !strings.Contains(line, ", line ") {
+			continue
+		}
+		if lastAny == "" {
+			lastAny = line
+		}
+		if !isPythonLibraryFrame(line) {
+			return line
+		}
+	}
+	return lastAny
+}
+
+func isPythonLibraryFrame(line string) bool {
+	return strings.Contains(line, "site-packages/") ||
+		strings.Contains(line, "site-packages\\") ||
+		strings.Contains(line, "dist-packages/") ||
+		strings.Contains(line, "/lib/python") ||
+		strings.Contains(line, "<frozen ")
+}
+
+func extractPHPFrame(lines []string) string {
+	var firstPHP string
+	var firstHash string
+	for _, line := range lines {
+		isPHP := strings.Contains(line, ".php(") || strings.Contains(line, ".php:")
+		if isPHP {
+			if firstPHP == "" {
+				firstPHP = line
+			}
+			if !strings.Contains(line, "/vendor/") && !strings.Contains(line, "\\vendor\\") {
+				return line
+			}
+		}
+		if firstHash == "" && strings.HasPrefix(line, "#0 ") && line != "#0 {main}" {
+			firstHash = line
+		}
+	}
+	if firstPHP != "" {
+		return firstPHP
+	}
+	return firstHash
+}
+
+func extractRustFrame(lines []string) string {
+	hasRustSignal := false
+	for _, line := range lines {
+		if strings.Contains(line, ".rs:") {
+			hasRustSignal = true
+			break
+		}
+		if idx, sym, ok := parseRustNumberedFrame(line); ok && (sym == "rust_begin_unwind" || (idx == 0 && strings.Contains(sym, "::"))) {
+			hasRustSignal = true
+			break
+		}
+	}
+	if !hasRustSignal {
+		return ""
+	}
+
+	var firstAny string
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if _, sym, ok := parseRustNumberedFrame(line); ok {
+			atPath := ""
+			if i+1 < len(lines) && strings.HasPrefix(lines[i+1], "at ") {
+				atPath = strings.TrimSpace(strings.TrimPrefix(lines[i+1], "at "))
+				i++
+			}
+			frame := sym
+			if atPath != "" {
+				frame = sym + " (" + atPath + ")"
+			}
+			if firstAny == "" {
+				firstAny = frame
+			}
+			if !isRustRuntimeFrame(sym, atPath) {
+				return frame
+			}
+			continue
+		}
+		if strings.Contains(line, ".rs:") {
+			if firstAny == "" {
+				firstAny = line
+			}
+			if !isRustRuntimeFrame(line, line) {
+				return line
+			}
+		}
+	}
+	return firstAny
+}
+
+func parseRustNumberedFrame(line string) (int, string, bool) {
+	colon := strings.IndexByte(line, ':')
+	if colon <= 0 || colon > 4 {
+		return 0, "", false
+	}
+	if colon+1 >= len(line) || line[colon+1] != ' ' {
+		return 0, "", false
+	}
+	num := 0
+	for i := 0; i < colon; i++ {
+		if line[i] < '0' || line[i] > '9' {
+			return 0, "", false
+		}
+		num = num*10 + int(line[i]-'0')
+	}
+	sym := strings.TrimSpace(line[colon+1:])
+	if sym == "" {
+		return 0, "", false
+	}
+	return num, sym, true
+}
+
+func isRustRuntimeFrame(sym, atPath string) bool {
+	for _, prefix := range []string{
+		"std::backtrace",
+		"std::panicking",
+		"std::sys",
+		"core::panicking",
+		"rust_begin_unwind",
+		"__rust_start_panic",
+		"backtrace::",
+	} {
+		if strings.HasPrefix(sym, prefix) {
+			return true
+		}
+	}
+	return strings.Contains(atPath, "/rustc/") ||
+		strings.Contains(atPath, "/.cargo/registry/") ||
+		strings.Contains(atPath, "/cargo/registry/")
+}
+
+func extractRubyFrame(lines []string) string {
+	var firstAny string
+	for _, line := range lines {
+		if !strings.Contains(line, ".rb:") {
+			continue
+		}
+		if firstAny == "" {
+			firstAny = line
+		}
+		if !strings.Contains(line, "/gems/") && !strings.HasPrefix(line, "<internal:") {
+			return line
+		}
+	}
+	return firstAny
+}
+
+func extractJSFrame(lines []string) string {
+	var firstAny string
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "at ") {
+			continue
+		}
+		// Avoid Java stack frames like "at com.example.App.main(App.java:10)" colliding with JS filtering.
+		if strings.Contains(line, ".java:") {
+			return ""
+		}
+		if firstAny == "" {
+			firstAny = line
+		}
+		if !isJSRuntimeFrame(line) {
+			return line
+		}
+	}
+	return firstAny
+}
+
+func isJSRuntimeFrame(line string) bool {
+	return strings.Contains(line, "(node:") ||
+		strings.Contains(line, " node:") ||
+		strings.Contains(line, "/node_modules/") ||
+		strings.Contains(line, "\\node_modules\\")
 }
 
 func sanitizeInline(s string) string {

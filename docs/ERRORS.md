@@ -18,18 +18,24 @@ An incoming log event is tracked as an error issue when either:
 
 - `severity_number >= 17` (`ERROR` or `FATAL`), **or**
 - Structured attributes contain any of `exception.type`, `exception.message`,
-  `exception.stacktrace`, `error.type`, or `error.stack` (supported as either
-  nested JSON objects or flat dotted keys).
+  `exception.stacktrace`, `error.type`, `error.stack`, `err.type`, or
+  `err.stack` (supported as either nested JSON objects or flat dotted keys).
 
 ### Extracted Fields
 
-- **`exception_type`**: `exception.type`, else `error.type`, else `FATAL`
-  (`severity >= 21`) or `ERROR` (`<= 128` bytes).
+- **`exception_type`**: `exception.type`, else `error.type`, else `err.type`,
+  else `FATAL` (`severity >= 21`) or `ERROR` (`<= 128` bytes).
 - **`title`**: first non-empty line of `exception.message`, else
-  `error.message`, else log `message`, else `exception_type` (`<= 256` bytes).
-- **`stacktrace`**: `exception.stacktrace`, else `error.stack`.
-- **`culprit`**: top stack frame parsed from `stacktrace`, else `code.function`,
-  `logger`, or `code.filepath`, else `source_id` (`<= 256` bytes).
+  `error.message`, else `err.message`, else log `message`, else
+  `exception_type` (`<= 256` bytes).
+- **`stacktrace`**: `exception.stacktrace`, else `error.stack`, else
+  `err.stack`.
+- **`culprit`**: top application stack frame parsed from `stacktrace`
+  (supports Go, Node.js/TypeScript, Python innermost frame, Rust `.rs:`
+  backtraces, Ruby `.rb:`, PHP `.php(line)`, and Java, skipping common
+  runtime/vendor frames when an application frame exists), else
+  `code.function`, `logger`, `code.filepath`, `target` (Rust `tracing`), or
+  `channel` (PHP Monolog), else `source_id` (`<= 256` bytes).
 
 ### Volatile Token Normalization
 

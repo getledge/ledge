@@ -118,9 +118,15 @@ var (
 		"error.type":           {},
 		"error.message":        {},
 		"error.stack":          {},
+		"err":                  {},
+		"err.type":             {},
+		"err.message":          {},
+		"err.stack":            {},
 		"code.function":        {},
 		"code.filepath":        {},
 		"logger":               {},
+		"target":               {},
+		"channel":              {},
 	}
 
 	spanIDRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -288,30 +294,17 @@ func buildStructuredEvent(obj map[string]any, meta JournaldMeta, secrets []strin
 		return ParsedEvent{}, ParseFiltered, 0
 	}
 
-	// 3. Message extraction (msg, fallback alias message).
-	var msg string
-	if v, ok := obj["msg"].(string); ok {
-		msg = v
-		delete(obj, "msg")
-	} else if v, ok := obj["message"].(string); ok {
-		msg = v
-		delete(obj, "message")
-	}
+	// 3. Message extraction (msg, message, structlog event, or Rust tracing fields.message).
+	msg := extractEventMessage(obj)
 	msg = scrubAndTruncate(msg, secrets, MaxMessageBytes)
 
-	// 4. Trace and span correlation extraction.
+	// 3b. Promote Rust tracing-subscriber nested fields.exception.* / fields.error.* keys
+	// so stock unflattened JSON output populates Ledge /errors automatically.
+	promoteNestedErrorFields(obj)
+
+	// 4. Trace and span correlation extraction (top-level or Rust tracing span object).
 	// Never send span_id without a valid trace_id.
-	var traceID, spanID *string
-	if rawTrace, ok := obj["trace_id"].(string); ok && model.ValidTraceID(rawTrace) {
-		t := rawTrace
-		traceID = &t
-		delete(obj, "trace_id")
-		if rawSpan, ok := obj["span_id"].(string); ok && validSpanID(rawSpan) {
-			s := rawSpan
-			spanID = &s
-			delete(obj, "span_id")
-		}
-	}
+	traceID, spanID := extractTraceAndSpan(obj)
 
 	// 5. Remaining fields -> sanitized, bounded attributes.
 	remaining := MaxAttributes
@@ -429,26 +422,95 @@ func inAdmissionWindow(t, now time.Time) bool {
 	return true
 }
 
+func extractEventMessage(obj map[string]any) string {
+	for _, key := range []string{"msg", "message", "event"} {
+		if v, ok := obj[key].(string); ok {
+			delete(obj, key)
+			return v
+		}
+	}
+	if fields, ok := obj["fields"].(map[string]any); ok {
+		if v, ok := fields["message"].(string); ok {
+			delete(fields, "message")
+			if len(fields) == 0 {
+				delete(obj, "fields")
+			}
+			return v
+		}
+	}
+	return ""
+}
+
+func promoteNestedErrorFields(obj map[string]any) {
+	fields, ok := obj["fields"].(map[string]any)
+	if !ok || len(fields) == 0 {
+		return
+	}
+	for _, key := range []string{
+		"exception.type", "exception.message", "exception.stacktrace",
+		"error.type", "error.message", "error.stack",
+	} {
+		if val, exists := fields[key]; exists {
+			if _, already := obj[key]; !already {
+				obj[key] = val
+			}
+			delete(fields, key)
+		}
+	}
+	if len(fields) == 0 {
+		delete(obj, "fields")
+	}
+}
+
+func extractTraceAndSpan(obj map[string]any) (traceID, spanID *string) {
+	if rawTrace, ok := obj["trace_id"].(string); ok && model.ValidTraceID(rawTrace) {
+		t := rawTrace
+		traceID = &t
+		delete(obj, "trace_id")
+		if rawSpan, ok := obj["span_id"].(string); ok && validSpanID(rawSpan) {
+			s := rawSpan
+			spanID = &s
+			delete(obj, "span_id")
+		}
+		return traceID, spanID
+	}
+	if spanObj, ok := obj["span"].(map[string]any); ok {
+		if rawTrace, ok := spanObj["trace_id"].(string); ok && model.ValidTraceID(rawTrace) {
+			t := rawTrace
+			traceID = &t
+			delete(spanObj, "trace_id")
+			if rawSpan, ok := spanObj["span_id"].(string); ok && validSpanID(rawSpan) {
+				s := rawSpan
+				spanID = &s
+				delete(spanObj, "span_id")
+			}
+			if len(spanObj) == 0 {
+				delete(obj, "span")
+			}
+		}
+	}
+	return traceID, spanID
+}
+
 func extractEventTime(obj map[string]any, meta JournaldMeta, now time.Time) (time.Time, bool) {
-	rawTime, hasTime := obj["time"]
-	if hasTime {
+	if rawTime, hasTime := obj["time"]; hasTime {
+		if parsed, ok := parseTimestampValue(rawTime, true); ok {
+			delete(obj, "time")
+			return admitParsedTime(parsed, meta, now)
+		}
 		if _, isStr := rawTime.(string); isStr || rawTime == nil {
 			delete(obj, "time")
 		}
 	}
 
-	if s, ok := rawTime.(string); ok {
-		if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s)); err == nil && !parsed.IsZero() {
-			parsed = parsed.UTC()
-			if inAdmissionWindow(parsed, now) {
-				return parsed, true
-			}
-			// App clock timestamp is outside admission window; fall back to journald
-			// realtime timestamp if available and in window, otherwise drop cleanly.
-			if meta.HasRealtime && inAdmissionWindow(meta.RealtimeTimestamp, now) {
-				return meta.RealtimeTimestamp.UTC(), true
-			}
-			return time.Time{}, false
+	for _, alias := range []string{"timestamp", "datetime"} {
+		rawVal, exists := obj[alias]
+		if !exists {
+			continue
+		}
+		if parsed, ok := parseTimestampValue(rawVal, alias == "timestamp"); ok {
+			delete(obj, alias)
+			return admitParsedTime(parsed, meta, now)
 		}
 	}
 
@@ -461,17 +523,115 @@ func extractEventTime(obj map[string]any, meta JournaldMeta, now time.Time) (tim
 	return now.UTC(), true
 }
 
+func admitParsedTime(parsed time.Time, meta JournaldMeta, now time.Time) (time.Time, bool) {
+	parsed = parsed.UTC()
+	if inAdmissionWindow(parsed, now) {
+		return parsed, true
+	}
+	// App clock timestamp is outside admission window; fall back to journald
+	// realtime timestamp if available and in window, otherwise drop cleanly.
+	if meta.HasRealtime && inAdmissionWindow(meta.RealtimeTimestamp, now) {
+		return meta.RealtimeTimestamp.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func parseTimestampValue(raw any, allowEpoch bool) (time.Time, bool) {
+	switch v := raw.(type) {
+	case string:
+		parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(v))
+		if err != nil || parsed.IsZero() {
+			return time.Time{}, false
+		}
+		return parsed.UTC(), true
+	case json.Number:
+		if !allowEpoch {
+			return time.Time{}, false
+		}
+		n, err := v.Int64()
+		if err != nil {
+			return time.Time{}, false
+		}
+		switch {
+		case n >= 1_000_000_000_000 && n <= 9_999_999_999_999:
+			return time.UnixMilli(n).UTC(), true
+		case n >= 1_000_000_000 && n <= 9_999_999_999:
+			return time.Unix(n, 0).UTC(), true
+		default:
+			return time.Time{}, false
+		}
+	default:
+		return time.Time{}, false
+	}
+}
+
 func extractEventLevel(obj map[string]any, meta JournaldMeta) (int, string) {
-	if rawLevel, ok := obj["level"].(string); ok {
-		if num, text, parsed := ParseLevelString(rawLevel); parsed {
-			delete(obj, "level")
-			return num, text
+	if rawLevel, ok := obj["level"]; ok {
+		switch v := rawLevel.(type) {
+		case string:
+			if num, text, parsed := ParseLevelString(v); parsed {
+				delete(obj, "level")
+				return num, text
+			}
+		case json.Number:
+			if num, text, parsed := parseNumericLevel(v); parsed {
+				delete(obj, "level")
+				if ln, hasName := obj["level_name"].(string); hasName {
+					if _, _, validName := ParseLevelString(ln); validName {
+						delete(obj, "level_name")
+					}
+				}
+				return num, text
+			}
+		}
+	}
+	for _, alias := range []string{"level_name", "severity"} {
+		if rawStr, ok := obj[alias].(string); ok {
+			if num, text, parsed := ParseLevelString(rawStr); parsed {
+				delete(obj, alias)
+				return num, text
+			}
 		}
 	}
 	if meta.Priority >= 0 {
 		return priorityToSeverity(meta.Priority)
 	}
 	return 9, "INFO"
+}
+
+func parseNumericLevel(n json.Number) (int, string, bool) {
+	v, err := n.Int64()
+	if err != nil {
+		return 0, "", false
+	}
+	switch v {
+	// Pino numeric levels (10..60)
+	case 10:
+		return 1, "TRACE", true
+	case 20:
+		return 5, "DEBUG", true
+	case 30:
+		return 9, "INFO", true
+	case 40:
+		return 13, "WARN", true
+	case 50:
+		return 17, "ERROR", true
+	case 60:
+		return 21, "FATAL", true
+	// Monolog / PSR-3 numeric levels (100..600)
+	case 100:
+		return 5, "DEBUG", true
+	case 200, 250:
+		return 9, "INFO", true
+	case 300:
+		return 13, "WARN", true
+	case 400:
+		return 17, "ERROR", true
+	case 500, 550, 600:
+		return 21, "FATAL", true
+	default:
+		return 0, "", false
+	}
 }
 
 // ParseLevelString parses standard level names and Go slog offset syntax
@@ -486,7 +646,7 @@ func ParseLevelString(raw string) (int, string, bool) {
 		return 1, "TRACE", true
 	case "DEBUG":
 		return 5, "DEBUG", true
-	case "INFO":
+	case "INFO", "NOTICE":
 		return 9, "INFO", true
 	case "WARN", "WARNING":
 		return 13, "WARN", true

@@ -44,12 +44,17 @@ numeric subtypes):
 
 | Input Field | NATIVE-V1 Mapping |
 | --- | --- |
-| `time` | Parsed as RFC3339Nano UTC and truncated to microseconds. Missing, invalid, or zero timestamps fall back to journald `__REALTIME_TIMESTAMP`, else current UTC time. Events outside Ledge's admission window (`-7d` to `+5m`) fall back to an in-window journald timestamp or are dropped cleanly (`invalid_event`) so one stale entry cannot reject a whole batch. |
-| `level` | Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`/`WARNING`, `ERROR`, `FATAL`, and Go `slog` offset syntax such as `ERROR+4` (`>= ERROR+4` maps to `FATAL`, `DEBUG-4` maps to `TRACE`). Maps to `(severity_number, severity_text)`: `TRACE=1`, `DEBUG=5`, `INFO=9`, `WARN=13`, `ERROR=17`, `FATAL=21`. Absent levels fall back to journald `PRIORITY` or `INFO`. |
-| `msg` (or `message`) | Mapped to NATIVE-V1 `message`, scrubbed of secrets, coerced to valid UTF-8, and truncated to 16 KiB. |
-| `trace_id` | When valid 32-character lowercase hex (non-all-zero), promoted to top-level `trace_id` and removed from `attributes`. |
-| `span_id` | When valid 16-character lowercase hex (non-all-zero) AND `trace_id` is valid, promoted to top-level `span_id` and removed from `attributes`. `span_id` is never sent without a valid `trace_id`. |
-| Remaining keys | Mapped to NATIVE-V1 `attributes`: preserves nested objects, arrays, booleans, nulls, `int64` integers, and finite `float64` reals (integral-looking floats such as `1.0` stay real; `NaN`, `Inf`, and underflow-to-zero are omitted). Flat dotted error tracking keys (`exception.type`, `exception.message`, `exception.stacktrace`, `error.type`, `error.message`, `error.stack`) are preserved intact for Ledge `/errors` fingerprinting. |
+| `time` (or `timestamp`, `datetime`) | Parsed as RFC3339Nano UTC (or Unix epoch ms/s for `time`/`timestamp`, such as Pino defaults) and truncated to microseconds. Missing, invalid, or zero timestamps fall back to journald `__REALTIME_TIMESTAMP`, else current UTC time. Events outside Ledge's admission window (`-7d` to `+5m`) fall back to an in-window journald timestamp or are dropped cleanly (`invalid_event`) so one stale entry cannot reject a whole batch. |
+| `level` (or `level_name`, `severity`) | Accepts `TRACE`, `DEBUG`, `INFO`/`NOTICE`, `WARN`/`WARNING`, `ERROR`/`ERR`, `FATAL`/`CRITICAL`, Go `slog` offset syntax (`ERROR+4` → `FATAL`, `DEBUG-4` → `TRACE`), Pino numeric levels (`10`..`60`), and Monolog/PSR-3 numeric levels (`100`..`600`). Maps to `(severity_number, severity_text)`: `TRACE=1`, `DEBUG=5`, `INFO=9`, `WARN=13`, `ERROR=17`, `FATAL=21`. Absent levels fall back to journald `PRIORITY` or `INFO`. |
+| `msg` (or `message`, `event`, `fields.message`) | Mapped to NATIVE-V1 `message`, scrubbed of secrets, coerced to valid UTF-8, and truncated to 16 KiB. Supports `structlog` (`event`) and Rust `tracing-subscriber` JSON (`fields.message`) out of the box. |
+| `trace_id` (or `span.trace_id`) | When valid 32-character lowercase hex (non-all-zero), promoted to top-level `trace_id` and removed from `attributes`. |
+| `span_id` (or `span.span_id`) | When valid 16-character lowercase hex (non-all-zero) AND `trace_id` is valid, promoted to top-level `span_id` and removed from `attributes`. `span_id` is never sent without a valid `trace_id`. |
+| Remaining keys | Mapped to NATIVE-V1 `attributes`: preserves nested objects, arrays, booleans, nulls, `int64` integers, and finite `float64` reals (integral-looking floats such as `1.0` stay real; `NaN`, `Inf`, and underflow-to-zero are omitted). Flat or nested error tracking keys (`exception.*`, `error.*`, and Pino's `err.*`) are preserved intact for Ledge `/errors` fingerprinting. |
+
+See [docs/INTEGRATIONS.md](INTEGRATIONS.md) for copy-pasteable recipes covering
+Node.js/TypeScript (Pino, Winston, Express, Fastify, Hono, Next.js), Python
+(`logging`, `structlog`, FastAPI, Django, Flask), Rust (`tracing-subscriber`,
+Axum), Ruby/Rails, and PHP (Monolog, Laravel, Symfony).
 
 ### Plain-Text Fallback
 

@@ -603,6 +603,127 @@ func TestRedirectNeverFollowed(t *testing.T) {
 	}
 }
 
+func TestParseMultiLanguageLoggerDialects(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	epochMS := now.Add(-2 * time.Second).UnixMilli()
+	tsISO := now.Add(-2 * time.Second).Format("2006-01-02T15:04:05.000000Z")
+	traceID := "0123456789abcdef0123456789abcdef"
+	spanID := "0123456789abcdef"
+
+	cases := []struct {
+		name        string
+		line        string
+		wantSevNum  int
+		wantSevText string
+		wantMsg     string
+		wantTime    string
+		wantTrace   string
+		wantSpan    string
+	}{
+		{
+			name:        "pino default epoch-ms and numeric level 50",
+			line:        fmt.Sprintf(`{"level":50,"time":%d,"msg":"checkout failed","trace_id":%q,"span_id":%q,"err":{"type":"TypeError","message":"boom","stack":"TypeError: boom\n    at checkout (/app/orders.js:42:5)"}}`, epochMS, traceID, spanID),
+			wantSevNum:  17,
+			wantSevText: "ERROR",
+			wantMsg:     "checkout failed",
+			wantTime:    tsISO,
+			wantTrace:   traceID,
+			wantSpan:    spanID,
+		},
+		{
+			name:        "python structlog event and timestamp",
+			line:        fmt.Sprintf(`{"timestamp":%q,"level":"warning","event":"cache miss","sku":"demo-1"}`, tsISO),
+			wantSevNum:  13,
+			wantSevText: "WARN",
+			wantMsg:     "cache miss",
+			wantTime:    tsISO,
+		},
+		{
+			name:        "rust tracing-subscriber json fields.message and span trace",
+			line:        fmt.Sprintf(`{"timestamp":%q,"level":"ERROR","fields":{"message":"db query failed","attempt":2},"target":"demo_api::orders","span":{"name":"http_request","trace_id":%q,"span_id":%q}}`, tsISO, traceID, spanID),
+			wantSevNum:  17,
+			wantSevText: "ERROR",
+			wantMsg:     "db query failed",
+			wantTime:    tsISO,
+			wantTrace:   traceID,
+			wantSpan:    spanID,
+		},
+		{
+			name:        "ruby rails severity and timestamp",
+			line:        fmt.Sprintf(`{"timestamp":%q,"severity":"ERROR","message":"record not found","http.status":404}`, tsISO),
+			wantSevNum:  17,
+			wantSevText: "ERROR",
+			wantMsg:     "record not found",
+			wantTime:    tsISO,
+		},
+		{
+			name:        "php monolog datetime numeric level 400 and level_name",
+			line:        `{"message":"payment gateway error","context":{"order_id":99},"level":400,"level_name":"ERROR","channel":"billing","datetime":"2026-06-15T11:59:58+00:00","extra":{}}`,
+			wantSevNum:  17,
+			wantSevText: "ERROR",
+			wantMsg:     "payment gateway error",
+			wantTime:    tsISO,
+		},
+		{
+			name:        "php monolog NOTICE string level_name",
+			line:        `{"message":"deprecation notice","level_name":"NOTICE","datetime":"2026-06-15T11:59:58+00:00"}`,
+			wantSevNum:  9,
+			wantSevText: "INFO",
+			wantMsg:     "deprecation notice",
+			wantTime:    tsISO,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, status, reason := ParsePayload(tc.line, JournaldMeta{}, ParseOptions{
+				MinSeverity: 1,
+				Now:         func() time.Time { return now },
+			})
+			if status != ParseOK {
+				t.Fatalf("ParsePayload status=%v reason=%v", status, reason)
+			}
+			rawBatch := fmt.Sprintf(`{"version":1,"batch_id":"11111111-2222-4333-8444-555555555555","events":[%s]}`, ev.Data)
+			batch, err := model.ValidateNative([]byte(rawBatch))
+			if err != nil {
+				t.Fatalf("ValidateNative failed: %v\npayload: %s", err, ev.Data)
+			}
+			got := batch.Events[0]
+			if got.SeverityNumber != tc.wantSevNum || got.SeverityText != tc.wantSevText {
+				t.Errorf("severity = (%d, %q), want (%d, %q)", got.SeverityNumber, got.SeverityText, tc.wantSevNum, tc.wantSevText)
+			}
+			if got.Message != tc.wantMsg {
+				t.Errorf("message = %q, want %q", got.Message, tc.wantMsg)
+			}
+			if got.EventTime != tc.wantTime {
+				t.Errorf("event_time = %q, want %q", got.EventTime, tc.wantTime)
+			}
+			if tc.wantTrace != "" {
+				if got.TraceID == nil || *got.TraceID != tc.wantTrace {
+					t.Errorf("trace_id = %v, want %q", got.TraceID, tc.wantTrace)
+				}
+			}
+			if tc.wantSpan != "" {
+				if got.SpanID == nil || *got.SpanID != tc.wantSpan {
+					t.Errorf("span_id = %v, want %q", got.SpanID, tc.wantSpan)
+				}
+			}
+		})
+	}
+
+	// Ensure small numeric time and explicit msg+event do not drop app attributes.
+	ev, status, _ := ParsePayload(`{"level":"INFO","msg":"order done","event":"order.created","time":42}`, JournaldMeta{}, ParseOptions{
+		MinSeverity: 1,
+		Now:         func() time.Time { return now },
+	})
+	if status != ParseOK {
+		t.Fatalf("expected ParseOK, got %v", status)
+	}
+	if !strings.Contains(string(ev.Data), `"event":"order.created"`) || !strings.Contains(string(ev.Data), `"time":42`) {
+		t.Fatalf("expected non-timestamp time and event attr preserved, got: %s", ev.Data)
+	}
+}
+
 func TestBoundedQueueDropReasons(t *testing.T) {
 	// Block HTTP so events stay in queue until Close cancels.
 	block := make(chan struct{})

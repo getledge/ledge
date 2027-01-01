@@ -93,7 +93,7 @@ Before any event leaves the host via `ledge ship` (or `getledge.dev/sdk`):
 - **Reserved root keys**: Root attribute keys matching `workspace_id`, `source_id`, `received_at`, `ingest_id`, `service`, or `environment` are prefixed with `attr_` (nested keys remain untouched).
 - **NATIVE-V1 bounds**: `<= 128` recursive object members, container nesting depth `<= 8`, array length `<= 128`, key `<= 128` bytes, string value `<= 8 KiB`, `message <= 16 KiB`, serialized event `<= 32 KiB` (oversized lines `> 256 KiB` and events still `> 32 KiB` after truncation are dropped with counted diagnostics).
 
-See [docs/SHIPPER.md](docs/SHIPPER.md) for the complete shipper specification, CLI flags, retry/cursor guarantees, and a hardened `systemd` unit example.
+See [docs/SHIPPER.md](docs/SHIPPER.md) for the complete shipper specification, CLI flags, retry/cursor guarantees, and a hardened `systemd` unit example, and [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) for copy-pasteable Node.js/TypeScript, Python, Rust, Ruby/Rails, and PHP recipes.
 
 ---
 
@@ -181,6 +181,7 @@ ledge errors list --status open
 
 ### Product & Integration Guides
 - [Journald & stdin log shipper (`ledge ship`) & v1 JSON contract](docs/SHIPPER.md)
+- [Language & framework integration guides (Node.js/TS, Python, Rust, Ruby/Rails, PHP)](docs/INTEGRATIONS.md)
 - [Zero-dependency Go SDK (`getledge.dev/sdk`)](sdk/README.md) & [internal slog SDK guide](docs/SDK.md) (`examples/slogservice`)
 - [Headless CLI client (`ledge query`, `tail`, `detail`, `context`, `errors`, ...)](docs/CLI.md)
 - [Built-in Read-Only MCP Server (`POST /mcp` & `ledge mcp`)](docs/MCP.md)

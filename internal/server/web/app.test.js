@@ -1719,12 +1719,16 @@ test('12h preset auto-searches and UTC calendar/time picker updates from/to clea
   assert.strictEqual(minInp.value, '45');
   assert.strictEqual(secInp.value, '00');
 
-  // 3. OOB swap on #f-from is blocked while its picker is open.
-  const oobEv = { detail: { target: fromInput, shouldSwap: true } };
-  env.listeners['htmx:oobBeforeSwap'](oobEv);
-  assert.strictEqual(oobEv.detail.shouldSwap, false);
+  // 3. OOB swap on BOTH #f-from and #f-to is blocked while either picker is open.
+  const oobFromEv = { detail: { target: fromInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobFromEv);
+  assert.strictEqual(oobFromEv.detail.shouldSwap, false);
+  const oobToEv = { detail: { target: toInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobToEv);
+  assert.strictEqual(oobToEv.detail.shouldSwap, false);
 
-  // 4. Previous/Next month navigation updates month label cleanly.
+  // 4. Previous/Next month navigation updates month label (with aria-live="polite") cleanly.
+  assert.strictEqual(monthLabel.getAttribute('aria-live'), 'polite');
   const prevBtn = findAll(pop, (n) => n.getAttribute('data-tp-action') === 'prev')[0];
   const nextBtn = findAll(pop, (n) => n.getAttribute('data-tp-action') === 'next')[0];
   dispatch('click', prevBtn);
@@ -1732,13 +1736,16 @@ test('12h preset auto-searches and UTC calendar/time picker updates from/to clea
   dispatch('click', nextBtn);
   assert.strictEqual(monthLabel.textContent, 'June 2026');
 
-  // 5. Clicking day 14 and editing HH/MM/SS updates #f-from live and switches preset to custom without premature search.
+  // 5. Clicking focused day 14 keeps keyboard focus on the new selected day button, updates #f-from live, and does not prematurely search.
   const day14 = findAll(pop, (n) => n.getAttribute('data-tp-day') === '14')[0];
   assert.ok(day14);
+  doc.activeElement = day14;
   dispatch('click', day14);
   assert.strictEqual(fromInput.value, '2026-06-14T11:45:00Z');
   assert.strictEqual(timeSelect.value, 'custom');
   assert.strictEqual(submittedIntents.length, 1);
+  assert.strictEqual(doc.activeElement.getAttribute('data-tp-day'), '14');
+  assert.strictEqual(doc.activeElement.getAttribute('aria-pressed'), 'true');
 
   hourInp.value = '9';
   dispatch('change', hourInp);
@@ -1780,7 +1787,35 @@ test('12h preset auto-searches and UTC calendar/time picker updates from/to clea
   assert.strictEqual(submittedIntents.length, 3);
   assert.strictEqual(submittedIntents[2].to, '2026-06-15T13:00:00Z');
 
-  // 8. Now (UTC) sets a valid UTC timestamp and Escape closes without triggering search.
+  // 8. Outside click on an interactive control (button, select, histogram bar) closes without firing a racing auto_search.
+  dispatch('click', pickFromBtn);
+  const popInteractive = env.elements['time-picker-popover'];
+  const day13 = findAll(popInteractive, (n) => n.getAttribute('data-tp-day') === '13')[0];
+  dispatch('click', day13);
+  assert.strictEqual(fromInput.value, '2026-06-13T09:30:15Z');
+  const otherBtn = makeNode('button', 'btn-add-term', '');
+  otherBtn.parentNode = filters;
+  dispatch('click', otherBtn);
+  assert.strictEqual(env.elements['time-picker-popover'], undefined);
+  assert.strictEqual(submittedIntents.length, 3, 'outside click on button must not race auto_search');
+
+  // 9. Forced close on detached popover clears carried dirty state so later reopen/close does not spuriously search.
+  dispatch('click', pickFromBtn);
+  const popDetach1 = env.elements['time-picker-popover'];
+  const day12 = findAll(popDetach1, (n) => n.getAttribute('data-tp-day') === '12')[0];
+  dispatch('click', day12);
+  dispatch('click', pickToBtn);
+  const popDetach2 = env.elements['time-picker-popover'];
+  popDetach2.isConnected = false;
+  env.listeners['htmx:afterSwap']({ detail: { xhr: { getResponseHeader: () => 'filters-form' } } });
+  assert.strictEqual(env.elements['time-picker-popover'], undefined);
+  dispatch('click', pickToBtn);
+  const blankOutside = makeNode('div', '', '');
+  blankOutside.parentNode = doc;
+  dispatch('click', blankOutside);
+  assert.strictEqual(submittedIntents.length, 3, 'carried dirty state cleared on forced close');
+
+  // 10. Now (UTC) sets a valid UTC timestamp and Escape closes without triggering search.
   dispatch('click', pickToBtn);
   const pop3 = env.elements['time-picker-popover'];
   const nowBtn = findAll(pop3, (n) => n.getAttribute('data-tp-action') === 'now')[0];

@@ -505,6 +505,21 @@ func TestStrictToolArgumentValidationAndClamping(t *testing.T) {
 	if fb.lastQuery.Cursor != "signed-cursor-token" || fb.lastQuery.Limit != 0 || fb.lastQuery.Preset != "" {
 		t.Fatalf("cursor-only query polluted request: %+v", fb.lastQuery)
 	}
+
+	// Check 12h preset accepted and forwarded
+	p12Resps, _ := runSession(t, mcp.Config{Backend: fb, AllowTriage: true},
+		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"ledge_query_logs","arguments":{"preset":"12h"}}}`,
+	)
+	if len(p12Resps) != 1 || p12Resps[0].Error != nil {
+		t.Fatalf("12h preset response: %+v", p12Resps)
+	}
+	var p12Res toolResultPayload
+	if err := json.Unmarshal(p12Resps[0].Result, &p12Res); err != nil || p12Res.IsError {
+		t.Fatalf("12h preset unexpected failure: %v %+v", err, p12Res)
+	}
+	if fb.lastQuery.Preset != "12h" {
+		t.Fatalf("12h preset not forwarded: %+v", fb.lastQuery)
+	}
 }
 
 func TestSecretRedactionAndDiagnosticsScopeMessage(t *testing.T) {

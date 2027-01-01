@@ -471,3 +471,98 @@ func TestFaviconAssetsAndLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestInvestigate12hPresetAndTimePickerControls(t *testing.T) {
+	store, ts, readTok, _, _ := newTestApp(t)
+	origin := "http://" + ts.Listener.Addr().String()
+	now := time.Date(2026, 8, 2, 18, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+	scope := model.Scope{WorkspaceID: "ws_demo_a", SourceID: "src_demo_api"}
+
+	if _, err := store.Commit(context.Background(), scope, oneEvent(t, 701, now.Add(-6*time.Hour), "inside_12h_window", `{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit(context.Background(), scope, oneEvent(t, 702, now.Add(-13*time.Hour), "outside_12h_window", `{}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	client, csrf := login(t, ts, readTok)
+
+	// 1. GET /investigate renders 12h option and CSP-safe calendar/time picker triggers for From and To.
+	resp, err := client.Get(origin + "/investigate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /investigate = %d want 200", resp.StatusCode)
+	}
+	pageHTML := string(pageBytes)
+	for _, want := range []string{
+		`<option value="12h">12h</option>`,
+		`id="f-from" class="mono-input" name="from"`,
+		`id="btn-pick-from"`,
+		`data-time-picker="f-from"`,
+		`id="f-to" class="mono-input" name="to"`,
+		`id="btn-pick-to"`,
+		`data-time-picker="f-to"`,
+	} {
+		if !strings.Contains(pageHTML, want) {
+			t.Fatalf("GET /investigate missing %q", want)
+		}
+	}
+	for _, forbid := range []string{` style="`, ` style='`, `onclick=`} {
+		if strings.Contains(pageHTML, forbid) {
+			t.Fatalf("GET /investigate contains forbidden CSP attribute %q", forbid)
+		}
+	}
+
+	// 2. POST /investigate/search with preset=12h evaluates a 12-hour window and preserves selection.
+	vals := url.Values{
+		"csrf":       {csrf},
+		"preset":     {"12h"},
+		"source":     {"src_demo_api"},
+		"severity":   {"1"},
+		"generation": {"2"},
+		"sequence":   {"2"},
+	}
+	code, _, body := postForm(t, client, origin, "/investigate/search", vals, false)
+	if code != http.StatusOK {
+		t.Fatalf("search 12h: status=%d body=%s", code, body)
+	}
+	sHTML := string(body)
+	if !strings.Contains(sHTML, "inside_12h_window") || strings.Contains(sHTML, "outside_12h_window") {
+		t.Fatalf("search 12h unexpected rows:\n%s", sHTML)
+	}
+	if !strings.Contains(sHTML, `<option value="12h" selected>12h</option>`) {
+		t.Fatalf("search 12h did not preserve selected 12h preset")
+	}
+
+	// 3. Saving and opening a saved view with preset=12h succeeds.
+	saveVals := url.Values{
+		"csrf":       {csrf},
+		"preset":     {"12h"},
+		"source":     {"src_demo_api"},
+		"severity":   {"1"},
+		"view":       {"half_day"},
+		"intent":     {"save_view"},
+		"generation": {"3"},
+		"sequence":   {"3"},
+	}
+	code, _, saveBody := postForm(t, client, origin, "/investigate/search", saveVals, false)
+	if code != http.StatusOK || !strings.Contains(string(saveBody), "View saved") {
+		t.Fatalf("save 12h view: status=%d body=%s", code, saveBody)
+	}
+	openVals := url.Values{
+		"csrf":       {csrf},
+		"view":       {"half_day"},
+		"intent":     {"open_view"},
+		"generation": {"4"},
+		"sequence":   {"4"},
+	}
+	code, _, openBody := postForm(t, client, origin, "/investigate/search", openVals, false)
+	if code != http.StatusOK || !strings.Contains(string(openBody), "inside_12h_window") || strings.Contains(string(openBody), "outside_12h_window") {
+		t.Fatalf("open 12h view: status=%d body=%s", code, openBody)
+	}
+}

@@ -26,7 +26,7 @@ const (
 	copyDetail       = "Event details"
 	copySaved        = "View saved"
 	copyDeleted      = "View deleted"
-	copySaveRelative = "Saved views keep a relative range. Choose 5m, 15m, 1h, or 24h."
+	copySaveRelative = "Saved views keep a relative range. Choose 5m, 15m, 1h, 12h, or 24h."
 	copyViewLimit    = "Too many saved views. Delete one, then save again."
 	copyBusy         = "Service busy. Wait, then run Search again."
 	copySearching    = "Searching..."
@@ -36,6 +36,7 @@ var relativePresets = map[string]time.Duration{
 	"5m":  5 * time.Minute,
 	"15m": 15 * time.Minute,
 	"1h":  time.Hour,
+	"12h": 12 * time.Hour,
 	"24h": 24 * time.Hour,
 }
 

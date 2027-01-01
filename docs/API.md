@@ -83,7 +83,7 @@ budget and signed keyset pagination cursors).
 **Request fields** (all optional):
 - `q` (`string`, unified query-bar expression merged with explicit fields before validation — supports bare words / `"quoted phrases"`, `-word` / `-"phrase"`, `level:WARN,ERROR`, `level>=WARN`, `source:src_demo_api`, `trace:<32-hex>`, and typed attribute predicates `=`, `!=`, `>`, `>=`, `<`, `<=`, `^=`, `~=`, `:*`, `-path:*`)
 - `from`, `to` (RFC3339 UTC timestamps, max 7-day window)
-- `preset` (`"5m"`, `"15m"`, `"1h"`, `"24h"`; default `"15m"` when `from`/`to` omitted)
+- `preset` (`"5m"`, `"15m"`, `"1h"`, `"12h"`, `"24h"`; default `"15m"` when `from`/`to` omitted)
 - `view` (name of a saved view in the token's workspace; returns `404 not_found` if absent)
 - `sources` (`[]string`, max 32)
 - `min_severity` (`int`, `1..24`, default `1`; used when `severities` is empty)

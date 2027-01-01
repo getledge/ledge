@@ -1543,3 +1543,251 @@ test('passkey.js redirects to /login on 401 redirect and ignores foreign URLs', 
   assert.strictEqual(badRedir.msg, 'Auth failed');
   assert.strictEqual(badRedir.disabled, false);
 });
+
+test('12h preset auto-searches and UTC calendar/time picker updates from/to cleanly', () => {
+  const env = makeEnv();
+  const docListeners = {};
+  const doc = env.sandbox.document;
+  doc.activeElement = null;
+  doc.addEventListener = (type, cb) => {
+    (docListeners[type] = docListeners[type] || []).push(cb);
+  };
+
+  function makeNode(tag, id, cls) {
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: id || '',
+      className: cls || '',
+      type: '',
+      name: '',
+      value: '',
+      textContent: '',
+      children: [],
+      parentNode: null,
+      attrs: {},
+      focusCount: 0,
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      appendChild(child) {
+        if (child.parentNode && child.parentNode.removeChild) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.push(child);
+        if (child.id) env.elements[child.id] = child;
+        return child;
+      },
+      removeChild(child) {
+        const i = this.children.indexOf(child);
+        if (i >= 0) this.children.splice(i, 1);
+        if (child.parentNode === this) child.parentNode = null;
+        if (child.id && env.elements[child.id] === child) delete env.elements[child.id];
+        return child;
+      },
+      remove() {
+        if (this.parentNode) this.parentNode.removeChild(this);
+      },
+      focus() {
+        this.focusCount++;
+        doc.activeElement = this;
+      }
+    };
+    Object.defineProperty(node, 'innerHTML', {
+      get() { return ''; },
+      set(v) {
+        if (v === '') {
+          for (const c of this.children) c.parentNode = null;
+          this.children.length = 0;
+        }
+      }
+    });
+    if (node.id) env.elements[node.id] = node;
+    return node;
+  }
+
+  function findAll(root, pred) {
+    const out = [];
+    for (const c of root.children || []) {
+      if (pred(c)) out.push(c);
+      out.push(...findAll(c, pred));
+    }
+    return out;
+  }
+
+  doc.createElement = (tag) => makeNode(tag, '', '');
+
+  const filters = makeNode('form', 'filters', '');
+  filters.parentNode = doc;
+  filters.querySelectorAll = () => [];
+  const timeSelect = makeNode('select', 'time-select', '');
+  timeSelect.name = 'preset';
+  timeSelect.value = '15m';
+  filters.appendChild(timeSelect);
+
+  const fromField = makeNode('div', '', 'time-field');
+  const fromRow = makeNode('div', '', 'time-input-row');
+  const fromInput = makeNode('input', 'f-from', 'mono-input');
+  fromInput.name = 'from';
+  fromInput.value = '2026-06-15T11:45:00Z';
+  const pickFromBtn = makeNode('button', 'btn-pick-from', 'btn-secondary btn-compact time-pick-btn');
+  pickFromBtn.setAttribute('data-time-picker', 'f-from');
+  pickFromBtn.setAttribute('aria-expanded', 'false');
+  const pickFromIcon = makeNode('svg', '', '');
+  pickFromBtn.appendChild(pickFromIcon);
+  fromRow.appendChild(fromInput);
+  fromRow.appendChild(pickFromBtn);
+  fromField.appendChild(fromRow);
+  filters.appendChild(fromField);
+
+  const toField = makeNode('div', '', 'time-field');
+  const toRow = makeNode('div', '', 'time-input-row');
+  const toInput = makeNode('input', 'f-to', 'mono-input');
+  toInput.name = 'to';
+  toInput.value = '2026-06-15T12:00:00Z';
+  const pickToBtn = makeNode('button', 'btn-pick-to', 'btn-secondary btn-compact time-pick-btn');
+  pickToBtn.setAttribute('data-time-picker', 'f-to');
+  pickToBtn.setAttribute('aria-expanded', 'false');
+  toRow.appendChild(toInput);
+  toRow.appendChild(pickToBtn);
+  toField.appendChild(toRow);
+  filters.appendChild(toField);
+
+  const submittedIntents = [];
+  env.elements['btn-search-implicit'] = {
+    id: 'btn-search-implicit',
+    tagName: 'BUTTON',
+    disabled: false,
+    click() {
+      const params = { intent: 'search' };
+      env.listeners['htmx:configRequest']({ detail: { path: '/investigate/search', parameters: params }, preventDefault() {} });
+      submittedIntents.push({ intent: params.intent, preset: timeSelect.value, from: fromInput.value, to: toInput.value });
+      const xhr = {
+        status: 200,
+        responseURL: 'http://localhost:8080/investigate/search',
+        getResponseHeader(h) {
+          if (h === 'Content-Type') return 'text/html';
+          if (h === 'X-Fragment-Kind') return 'results';
+          if (h === 'X-Generation') return params.generation;
+          if (h === 'X-Sequence') return params.sequence;
+          return '';
+        }
+      };
+      env.listeners['htmx:beforeRequest']({ detail: { xhr, requestConfig: { path: '/investigate/search', parameters: params } } });
+      env.listeners['htmx:afterSwap']({ detail: { xhr } });
+    }
+  };
+
+  vm.runInNewContext(fs.readFileSync(APP_PATH, 'utf8'), env.sandbox);
+
+  function dispatch(type, target, extra) {
+    const ev = Object.assign({
+      target,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; }
+    }, extra || {});
+    for (const cb of docListeners[type] || []) cb(ev);
+    return ev;
+  }
+
+  // 1. Selecting 12h preset triggers auto_search even if custom timestamps are blank.
+  fromInput.value = '';
+  toInput.value = '';
+  timeSelect.value = '12h';
+  dispatch('change', timeSelect);
+  assert.strictEqual(submittedIntents.length, 1);
+  assert.strictEqual(submittedIntents[0].preset, '12h');
+  assert.strictEqual(submittedIntents[0].intent, 'auto_search');
+
+  // Restore valid timestamps for picker tests.
+  fromInput.value = '2026-06-15T11:45:00Z';
+  toInput.value = '2026-06-15T12:00:00Z';
+
+  // 2. Clicking the SVG child inside #btn-pick-from opens the popover with June 2026 and 11:45:00.
+  dispatch('click', pickFromIcon);
+  const pop = env.elements['time-picker-popover'];
+  assert.ok(pop, 'picker popover mounted');
+  assert.strictEqual(pop.parentNode, fromField);
+  assert.strictEqual(pickFromBtn.getAttribute('aria-expanded'), 'true');
+  const monthLabel = findAll(pop, (n) => n.className === 'tp-month-label')[0];
+  assert.strictEqual(monthLabel.textContent, 'June 2026');
+  const unitInputs = findAll(pop, (n) => n.getAttribute('data-tp-unit') !== null);
+  assert.strictEqual(unitInputs.length, 3);
+  for (const inp of unitInputs) {
+    assert.strictEqual(inp.name, '', 'popover inputs must not carry a form field name');
+  }
+  const [hourInp, minInp, secInp] = unitInputs;
+  assert.strictEqual(hourInp.value, '11');
+  assert.strictEqual(minInp.value, '45');
+  assert.strictEqual(secInp.value, '00');
+
+  // 3. OOB swap on #f-from is blocked while its picker is open.
+  const oobEv = { detail: { target: fromInput, shouldSwap: true } };
+  env.listeners['htmx:oobBeforeSwap'](oobEv);
+  assert.strictEqual(oobEv.detail.shouldSwap, false);
+
+  // 4. Previous/Next month navigation updates month label cleanly.
+  const prevBtn = findAll(pop, (n) => n.getAttribute('data-tp-action') === 'prev')[0];
+  const nextBtn = findAll(pop, (n) => n.getAttribute('data-tp-action') === 'next')[0];
+  dispatch('click', prevBtn);
+  assert.strictEqual(monthLabel.textContent, 'May 2026');
+  dispatch('click', nextBtn);
+  assert.strictEqual(monthLabel.textContent, 'June 2026');
+
+  // 5. Clicking day 14 and editing HH/MM/SS updates #f-from live and switches preset to custom without premature search.
+  const day14 = findAll(pop, (n) => n.getAttribute('data-tp-day') === '14')[0];
+  assert.ok(day14);
+  dispatch('click', day14);
+  assert.strictEqual(fromInput.value, '2026-06-14T11:45:00Z');
+  assert.strictEqual(timeSelect.value, 'custom');
+  assert.strictEqual(submittedIntents.length, 1);
+
+  hourInp.value = '9';
+  dispatch('change', hourInp);
+  assert.strictEqual(hourInp.value, '09');
+  minInp.value = '30';
+  dispatch('change', minInp);
+  secInp.value = '15';
+  dispatch('change', secInp);
+  assert.strictEqual(fromInput.value, '2026-06-14T09:30:15Z');
+  assert.strictEqual(submittedIntents.length, 1);
+
+  // 6. Clicking Apply closes popover, restores focus, and runs auto_search.
+  const applyBtn = findAll(pop, (n) => n.getAttribute('data-tp-action') === 'apply')[0];
+  dispatch('click', applyBtn);
+  assert.strictEqual(env.elements['time-picker-popover'], undefined);
+  assert.strictEqual(pickFromBtn.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(pickFromBtn.focusCount, 1);
+  assert.strictEqual(submittedIntents.length, 2);
+  assert.strictEqual(submittedIntents[1].from, '2026-06-14T09:30:15Z');
+
+  // 7. Switching directly from From picker to To picker preserves dirty changes and searches once closed.
+  dispatch('click', pickFromBtn);
+  const pop2 = env.elements['time-picker-popover'];
+  const day15 = findAll(pop2, (n) => n.getAttribute('data-tp-day') === '15')[0];
+  dispatch('click', day15);
+  assert.strictEqual(fromInput.value, '2026-06-15T09:30:15Z');
+  dispatch('click', pickToBtn);
+  assert.strictEqual(submittedIntents.length, 2, 'switching directly to To picker does not fire premature search');
+  const popTo = env.elements['time-picker-popover'];
+  assert.strictEqual(popTo.parentNode, toField);
+  assert.strictEqual(pickToBtn.getAttribute('aria-expanded'), 'true');
+  assert.strictEqual(pickFromBtn.getAttribute('aria-expanded'), 'false');
+  const toHourInp = findAll(popTo, (n) => n.getAttribute('data-tp-unit') === 'hour')[0];
+  toHourInp.value = '13';
+  const enterEv = dispatch('keydown', toHourInp, { key: 'Enter', ctrlKey: false, metaKey: false, altKey: false });
+  assert.strictEqual(enterEv.defaultPrevented, true);
+  assert.strictEqual(toInput.value, '2026-06-15T13:00:00Z');
+  assert.strictEqual(env.elements['time-picker-popover'], undefined);
+  assert.strictEqual(submittedIntents.length, 3);
+  assert.strictEqual(submittedIntents[2].to, '2026-06-15T13:00:00Z');
+
+  // 8. Now (UTC) sets a valid UTC timestamp and Escape closes without triggering search.
+  dispatch('click', pickToBtn);
+  const pop3 = env.elements['time-picker-popover'];
+  const nowBtn = findAll(pop3, (n) => n.getAttribute('data-tp-action') === 'now')[0];
+  dispatch('click', nowBtn);
+  assert.match(toInput.value, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  const escEv = dispatch('keydown', nowBtn, { key: 'Escape', ctrlKey: false, metaKey: false, altKey: false });
+  assert.strictEqual(escEv.defaultPrevented, true);
+  assert.strictEqual(env.elements['time-picker-popover'], undefined);
+  assert.strictEqual(submittedIntents.length, 3);
+});

@@ -66,7 +66,7 @@ var filters=doc.getElementById("filters");
 if(!filters)return false;
 var presetEl=doc.getElementById("time-select");
 var preset=presetEl?String(presetEl.value||""):"";
-if(preset!=="5m"&&preset!=="15m"&&preset!=="1h"&&preset!=="24h"){
+if(preset!=="5m"&&preset!=="15m"&&preset!=="1h"&&preset!=="12h"&&preset!=="24h"){
 var fromEl=doc.getElementById("f-from");
 var toEl=doc.getElementById("f-to");
 var fromVal=fromEl?String(fromEl.value||"").trim():"";
@@ -385,6 +385,7 @@ function onAuthFail(){
 if(!authed)return;
 authed=false;
 clearAutoSearch();
+closeTimePicker(false,false);
 if(pendingAbort)try{pendingAbort.abort();}catch(e){}
 pendingAbort=null;
 clearLive();
@@ -535,6 +536,10 @@ if(u.origin!==location.origin){e.preventDefault();return;}
 
 htmx.on("htmx:oobBeforeSwap",function(e){
 var t=e&&e.detail&&e.detail.target;
+if(t&&tpEl&&t.id===tpTargetId){
+e.detail.shouldSwap=false;
+return;
+}
 if(t&&doc.activeElement===t&&(t.id==="f-from"||t.id==="f-to"||t.id==="f-trace-id"||t.id==="f-query-bar")){
 e.detail.shouldSwap=false;
 return;
@@ -546,6 +551,9 @@ if(qb&&doc.activeElement===qb)e.detail.shouldSwap=false;
 });
 
 htmx.on("htmx:afterSwap",function(e){
+if(tpEl&&tpEl.isConnected===false){
+closeTimePicker(false,false);
+}
 var d=e.detail;
 var liveX=d&&d.xhr;
 if(liveX&&liveXhrs.has(liveX)){
@@ -645,6 +653,19 @@ showGuide("504");
 doc.addEventListener("click",function(e){
 var t=e.target;
 if(!t)return;
+var pickBtn=findTimePickBtn(t);
+if(pickBtn){
+if(e.preventDefault)e.preventDefault();
+openTimePicker(pickBtn,pickBtn.getAttribute("data-time-picker")||"");
+return;
+}
+if(tpEl){
+if(inTimePicker(t)){
+handleTimePickerClick(t,e);
+return;
+}
+closeTimePicker(false,true);
+}
 var histBar=findHistBar(t);
 if(histBar){
 if(triggerHistBucket(histBar)&&e.preventDefault)e.preventDefault();
@@ -694,6 +715,7 @@ say("Copy unavailable; select JSON below");
 
 window.addEventListener("pagehide",function(){
 clearAutoSearch();
+closeTimePicker(false,false);
 liveStop();
 clearLive();
 clearProtected();
@@ -1403,8 +1425,381 @@ var region=resultsEl();
 if(!region||region.hidden||!region.querySelectorAll)return [];
 return region.querySelectorAll('button[id$="-open"]')||[];
 }
+var TP_MONTHS=["January","February","March","April","May","June","July","August","September","October","November","December"];
+var TP_WEEKDAYS=["Su","Mo","Tu","We","Th","Fr","Sa"];
+var tpEl=null;
+var tpBtn=null;
+var tpTargetId="";
+var tpDirty=false;
+var tpCarryDirty=false;
+var tpYear=0;
+var tpMonth=0;
+var tpDay=1;
+var tpHour=0;
+var tpMin=0;
+var tpSec=0;
+var tpViewYear=0;
+var tpViewMonth=0;
+var tpMonthLabel=null;
+var tpDaysGrid=null;
+var tpHourInput=null;
+var tpMinInput=null;
+var tpSecInput=null;
+
+function pad2(n){return (n<10?"0":"")+String(n);}
+function pad4(n){
+var s=String(n);
+while(s.length<4)s="0"+s;
+return s;
+}
+function clampInt(raw,min,max,fallback){
+var s=String(raw===undefined||raw===null?"":raw).trim();
+if(!/^[0-9]+$/.test(s))return fallback;
+var n=parseInt(s,10);
+if(isNaN(n))return fallback;
+if(n<min)return min;
+if(n>max)return max;
+return n;
+}
+function parsePickerDate(raw){
+var s=String(raw||"").trim();
+if(utcTimeRe.test(s)){
+var ms=Date.parse(s);
+if(!isNaN(ms))return new Date(ms);
+}
+return new Date();
+}
+function formatPickerUTC(){
+return pad4(tpYear)+"-"+pad2(tpMonth+1)+"-"+pad2(tpDay)+"T"+pad2(tpHour)+":"+pad2(tpMin)+":"+pad2(tpSec)+"Z";
+}
+function inTimePicker(el){
+if(!tpEl)return false;
+var cur=el;
+while(cur&&cur!==doc){
+if(cur===tpEl)return true;
+cur=cur.parentNode;
+}
+return false;
+}
+function findTimePickBtn(el){
+var cur=el;
+while(cur&&cur!==doc){
+if(cur.getAttribute&&cur.getAttribute("data-time-picker")!==null)return cur;
+cur=cur.parentNode;
+}
+return null;
+}
+function findTimeField(el){
+var cur=el;
+while(cur&&cur!==doc){
+var cls=cur.className?String(cur.className):"";
+if(cls.indexOf("time-field")!==-1)return cur;
+cur=cur.parentNode;
+}
+return el&&el.parentNode?el.parentNode:null;
+}
+function findPickerControl(el){
+var cur=el;
+while(cur&&cur!==doc&&cur!==tpEl){
+if(cur.getAttribute&&(cur.getAttribute("data-tp-day")!==null||cur.getAttribute("data-tp-action")!==null))return cur;
+cur=cur.parentNode;
+}
+return null;
+}
+function syncPickerInputs(){
+if(tpHourInput)tpHourInput.value=pad2(tpHour);
+if(tpMinInput)tpMinInput.value=pad2(tpMin);
+if(tpSecInput)tpSecInput.value=pad2(tpSec);
+}
+function syncPickerToTarget(){
+var target=tpTargetId?doc.getElementById(tpTargetId):null;
+if(!target)return;
+target.value=formatPickerUTC();
+var presetEl=doc.getElementById("time-select");
+if(presetEl&&presetEl.value!=="custom")presetEl.value="custom";
+tpDirty=true;
+}
+function renderPickerDays(){
+if(!tpDaysGrid||!tpMonthLabel)return;
+tpMonthLabel.textContent=TP_MONTHS[tpViewMonth]+" "+String(tpViewYear);
+tpDaysGrid.innerHTML="";
+var firstDow=new Date(Date.UTC(tpViewYear,tpViewMonth,1)).getUTCDay();
+var daysInMonth=new Date(Date.UTC(tpViewYear,tpViewMonth+1,0)).getUTCDate();
+var now=new Date();
+var nowY=now.getUTCFullYear();
+var nowM=now.getUTCMonth();
+var nowD=now.getUTCDate();
+for(var blank=0;blank<firstDow;blank++){
+var sp=doc.createElement("span");
+sp.className="tp-day-empty";
+if(sp.setAttribute)sp.setAttribute("aria-hidden","true");
+tpDaysGrid.appendChild(sp);
+}
+for(var d=1;d<=daysInMonth;d++){
+var btn=doc.createElement("button");
+btn.type="button";
+var cls="tp-day";
+var isToday=(tpViewYear===nowY&&tpViewMonth===nowM&&d===nowD);
+var isSel=(tpViewYear===tpYear&&tpViewMonth===tpMonth&&d===tpDay);
+if(isToday)cls+=" tp-day-today";
+if(isSel)cls+=" tp-day-selected";
+btn.className=cls;
+btn.textContent=String(d);
+if(btn.setAttribute){
+btn.setAttribute("data-tp-day",String(d));
+btn.setAttribute("aria-label",pad4(tpViewYear)+"-"+pad2(tpViewMonth+1)+"-"+pad2(d)+" UTC");
+btn.setAttribute("aria-pressed",isSel?"true":"false");
+}
+tpDaysGrid.appendChild(btn);
+}
+}
+function closeTimePicker(restoreFocus,triggerSearch){
+var wasDirty=tpDirty||tpCarryDirty;
+var btn=tpBtn;
+if(tpBtn&&tpBtn.setAttribute)tpBtn.setAttribute("aria-expanded","false");
+if(tpEl){
+if(tpEl.remove)tpEl.remove();
+else if(tpEl.parentNode&&tpEl.parentNode.removeChild)tpEl.parentNode.removeChild(tpEl);
+}
+tpEl=null;
+tpBtn=null;
+tpTargetId="";
+tpDirty=false;
+tpMonthLabel=null;
+tpDaysGrid=null;
+tpHourInput=null;
+tpMinInput=null;
+tpSecInput=null;
+if(triggerSearch){
+tpCarryDirty=false;
+}
+if(restoreFocus&&btn&&btn.focus)btn.focus();
+if(triggerSearch&&wasDirty&&filterSnapshot()!==lastSearchSnap){
+clearAutoSearch();
+triggerAutoSearch();
+}
+}
+function makePickerTimeInput(unit,max,label){
+var inp=doc.createElement("input");
+inp.type="number";
+inp.className="tp-time-input";
+if(inp.setAttribute){
+inp.setAttribute("min","0");
+inp.setAttribute("max",String(max));
+inp.setAttribute("step","1");
+inp.setAttribute("inputmode","numeric");
+inp.setAttribute("data-tp-unit",unit);
+inp.setAttribute("aria-label",label);
+}
+return inp;
+}
+function openTimePicker(btn,targetId){
+if(!authed)return;
+if(targetId!=="f-from"&&targetId!=="f-to")return;
+if(tpEl&&tpTargetId===targetId){
+closeTimePicker(true,true);
+return;
+}
+if(tpEl){
+tpCarryDirty=tpCarryDirty||tpDirty;
+closeTimePicker(false,false);
+}
+var target=doc.getElementById(targetId);
+var host=findTimeField(btn);
+if(!target||!host||!host.appendChild)return;
+var dt=parsePickerDate(target.value);
+tpYear=dt.getUTCFullYear();
+tpMonth=dt.getUTCMonth();
+tpDay=dt.getUTCDate();
+tpHour=dt.getUTCHours();
+tpMin=dt.getUTCMinutes();
+tpSec=dt.getUTCSeconds();
+tpViewYear=tpYear;
+tpViewMonth=tpMonth;
+tpTargetId=targetId;
+tpBtn=btn;
+tpDirty=false;
+
+var pop=doc.createElement("div");
+pop.id="time-picker-popover";
+pop.className="time-picker-popover";
+if(pop.setAttribute){
+pop.setAttribute("role","dialog");
+pop.setAttribute("aria-label",(targetId==="f-from"?"From":"To")+" date and time (UTC)");
+}
+
+var head=doc.createElement("div");
+head.className="tp-head";
+var prevBtn=doc.createElement("button");
+prevBtn.type="button";
+prevBtn.className="btn-secondary tp-nav";
+prevBtn.textContent="‹";
+if(prevBtn.setAttribute){
+prevBtn.setAttribute("data-tp-action","prev");
+prevBtn.setAttribute("aria-label","Previous month");
+}
+tpMonthLabel=doc.createElement("span");
+tpMonthLabel.className="tp-month-label";
+var nextBtn=doc.createElement("button");
+nextBtn.type="button";
+nextBtn.className="btn-secondary tp-nav";
+nextBtn.textContent="›";
+if(nextBtn.setAttribute){
+nextBtn.setAttribute("data-tp-action","next");
+nextBtn.setAttribute("aria-label","Next month");
+}
+head.appendChild(prevBtn);
+head.appendChild(tpMonthLabel);
+head.appendChild(nextBtn);
+pop.appendChild(head);
+
+var wk=doc.createElement("div");
+wk.className="tp-weekdays";
+if(wk.setAttribute)wk.setAttribute("aria-hidden","true");
+for(var wi=0;wi<TP_WEEKDAYS.length;wi++){
+var ws=doc.createElement("span");
+ws.textContent=TP_WEEKDAYS[wi];
+wk.appendChild(ws);
+}
+pop.appendChild(wk);
+
+tpDaysGrid=doc.createElement("div");
+tpDaysGrid.className="tp-days";
+pop.appendChild(tpDaysGrid);
+
+var timeRow=doc.createElement("div");
+timeRow.className="tp-time-row";
+var tLbl=doc.createElement("span");
+tLbl.className="tp-time-label";
+tLbl.textContent="UTC";
+timeRow.appendChild(tLbl);
+var tFields=doc.createElement("div");
+tFields.className="tp-time-fields";
+tpHourInput=makePickerTimeInput("hour",23,"Hour (UTC)");
+tpMinInput=makePickerTimeInput("min",59,"Minute (UTC)");
+tpSecInput=makePickerTimeInput("sec",59,"Second (UTC)");
+var sep1=doc.createElement("span");
+sep1.className="tp-time-sep";
+sep1.textContent=":";
+var sep2=doc.createElement("span");
+sep2.className="tp-time-sep";
+sep2.textContent=":";
+tFields.appendChild(tpHourInput);
+tFields.appendChild(sep1);
+tFields.appendChild(tpMinInput);
+tFields.appendChild(sep2);
+tFields.appendChild(tpSecInput);
+timeRow.appendChild(tFields);
+pop.appendChild(timeRow);
+
+var actions=doc.createElement("div");
+actions.className="tp-actions";
+var nowBtn=doc.createElement("button");
+nowBtn.type="button";
+nowBtn.className="btn-secondary btn-xs";
+nowBtn.textContent="Now (UTC)";
+if(nowBtn.setAttribute)nowBtn.setAttribute("data-tp-action","now");
+var applyBtn=doc.createElement("button");
+applyBtn.type="button";
+applyBtn.className="btn-primary btn-xs";
+applyBtn.textContent="Apply";
+if(applyBtn.setAttribute)applyBtn.setAttribute("data-tp-action","apply");
+actions.appendChild(nowBtn);
+actions.appendChild(applyBtn);
+pop.appendChild(actions);
+
+syncPickerInputs();
+renderPickerDays();
+host.appendChild(pop);
+tpEl=pop;
+if(btn.setAttribute)btn.setAttribute("aria-expanded","true");
+}
+function handleTimePickerClick(t,e){
+var ctrl=findPickerControl(t);
+if(!ctrl)return;
+if(e.preventDefault)e.preventDefault();
+var dayAttr=ctrl.getAttribute("data-tp-day");
+if(dayAttr!==null){
+var day=clampInt(dayAttr,1,31,tpDay);
+tpYear=tpViewYear;
+tpMonth=tpViewMonth;
+tpDay=day;
+renderPickerDays();
+syncPickerToTarget();
+return;
+}
+var act=ctrl.getAttribute("data-tp-action");
+if(act==="prev"){
+tpViewMonth--;
+if(tpViewMonth<0){tpViewMonth=11;tpViewYear--;}
+renderPickerDays();
+return;
+}
+if(act==="next"){
+tpViewMonth++;
+if(tpViewMonth>11){tpViewMonth=0;tpViewYear++;}
+renderPickerDays();
+return;
+}
+if(act==="now"){
+var now=new Date();
+tpYear=now.getUTCFullYear();
+tpMonth=now.getUTCMonth();
+tpDay=now.getUTCDate();
+tpHour=now.getUTCHours();
+tpMin=now.getUTCMinutes();
+tpSec=now.getUTCSeconds();
+tpViewYear=tpYear;
+tpViewMonth=tpMonth;
+syncPickerInputs();
+renderPickerDays();
+syncPickerToTarget();
+return;
+}
+if(act==="apply"){
+syncPickerToTarget();
+closeTimePicker(true,true);
+}
+}
+function handleTimePickerUnit(t,normalize){
+var unit=t.getAttribute?t.getAttribute("data-tp-unit"):"";
+if(!unit)return false;
+var raw=String(t.value||"").trim();
+if(!normalize&&raw==="")return true;
+if(unit==="hour"){
+tpHour=clampInt(raw,0,23,tpHour);
+if(normalize)t.value=pad2(tpHour);
+}else if(unit==="min"){
+tpMin=clampInt(raw,0,59,tpMin);
+if(normalize)t.value=pad2(tpMin);
+}else if(unit==="sec"){
+tpSec=clampInt(raw,0,59,tpSec);
+if(normalize)t.value=pad2(tpSec);
+}else{
+return false;
+}
+syncPickerToTarget();
+return true;
+}
+
 doc.addEventListener("keydown",function(e){
 if(!e||e.ctrlKey||e.metaKey||e.altKey)return;
+if(tpEl){
+if(e.key==="Escape"){
+tpCarryDirty=false;
+closeTimePicker(true,false);
+if(e.preventDefault)e.preventDefault();
+return;
+}
+if(e.key==="Enter"&&inTimePicker(e.target)&&e.target.getAttribute&&e.target.getAttribute("data-tp-unit")){
+handleTimePickerUnit(e.target,true);
+syncPickerToTarget();
+closeTimePicker(true,true);
+if(e.preventDefault)e.preventDefault();
+return;
+}
+if((e.key==="j"||e.key==="k")&&inTimePicker(e.target))return;
+}
 if(isEditableTarget(e.target))return;
 var key=e.key;
 if(key==="Enter"||key===" "){
@@ -1465,7 +1860,9 @@ if(e.preventDefault)e.preventDefault();
 });
 doc.addEventListener("input",function(e){
 var t=e&&e.target;
-if(!authed||!t||!inFiltersForm(t))return;
+if(!authed||!t)return;
+if(tpEl&&inTimePicker(t)&&handleTimePickerUnit(t,false))return;
+if(!inFiltersForm(t))return;
 var name=t.name||"";
 if(!name||name==="view")return;
 if(name==="from"||name==="to"){
@@ -1484,7 +1881,9 @@ if(predRowHasPath(t))scheduleAutoSearch(AUTO_SEARCH_DEBOUNCE_MS);
 });
 doc.addEventListener("change",function(e){
 var t=e&&e.target;
-if(!authed||!t||!inFiltersForm(t))return;
+if(!authed||!t)return;
+if(tpEl&&inTimePicker(t)&&handleTimePickerUnit(t,true))return;
+if(!inFiltersForm(t))return;
 var name=t.name||"";
 if(!name||name==="view")return;
 var tag=t.tagName?String(t.tagName).toUpperCase():"";

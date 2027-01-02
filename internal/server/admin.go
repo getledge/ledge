@@ -731,10 +731,14 @@ func (s *Server) adminDiagnosticsGET(w http.ResponseWriter, r *http.Request) {
 func (s *Server) logoutPOST(w http.ResponseWriter, r *http.Request) {
 	sess, err := s.readSession(r)
 	if err != nil {
-		// Allow "Start over" on staged passkey login/enrollment screens.
+		// Allow "Start over" on staged passkey/TOTP login/enrollment screens.
 		if stSess, err2 := s.readStagedOwnerSession(r, sqlite.SessionStagePasskeyLogin); err2 == nil {
 			sess, err = stSess, nil
 		} else if stSess, err3 := s.readStagedOwnerSession(r, sqlite.SessionStagePasskeyEnroll); err3 == nil {
+			sess, err = stSess, nil
+		} else if stSess, err4 := s.readStagedOwnerSession(r, sqlite.SessionStageTOTPLogin); err4 == nil {
+			sess, err = stSess, nil
+		} else if stSess, err5 := s.readStagedOwnerSession(r, sqlite.SessionStageTOTPEnroll); err5 == nil {
 			sess, err = stSess, nil
 		}
 	}

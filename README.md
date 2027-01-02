@@ -99,13 +99,27 @@ See [docs/SHIPPER.md](docs/SHIPPER.md) for the complete shipper specification, C
 
 ## Quick Start
 
-### 1. Build & Verify (`linux/amd64`)
+### 1. Install a Server (`linux/amd64` VPS + Caddy Auto-HTTPS)
 
-Supported target: **`linux/amd64` only** with `CGO_ENABLED=1`, `GOTOOLCHAIN=local`, build tags `fts5 sqlite_omit_load_extension`, and native glibc dynamic linking (not a universal static binary).
+Prebuilt, SHA-256 verified server and portable CLI binaries are published via GitHub Releases (`.github/workflows/release.yml` on `v*` tags), so target hosts do not need Go or `gcc`:
 
 ```bash
-# Reproducible versioned build into an output directory outside the git repo:
+# Interactive server install (prompts for domain or public IP cert + owner username):
+curl -fsSL https://getledge.dev/install-server.sh | sudo sh
+
+# Non-interactive with a DNS domain (Caddy auto-HTTPS + WebAuthn passkey 2FA):
+curl -fsSL https://getledge.dev/install-server.sh | sudo sh -s -- --domain <PUBLIC_HOST> --username admin --yes
+
+# Non-interactive with a public IP cert (Caddy Let's Encrypt shortlived IP cert + TOTP 2FA):
+curl -fsSL https://getledge.dev/install-server.sh | sudo sh -s -- --ip auto --username admin --yes
+```
+
+Or build reproducibly from source (`linux/amd64` only, `CGO_ENABLED=1`, `GOTOOLCHAIN=local`, build tags `fts5 sqlite_omit_load_extension`, native glibc dynamic linking):
+
+```bash
+# Reproducible versioned builds into an output directory outside the git repo:
 scripts/build-release.sh v0.11.0 <RELEASE_OUTPUT_DIR>
+scripts/build-cli-release.sh v0.11.0 <RELEASE_OUTPUT_DIR>
 
 # Verify checksum, bundled SQLite 3.54.1 + FTS5 + JSON probe, and dynamic glibc links:
 (cd <RELEASE_OUTPUT_DIR> && sha256sum -c SHA256SUMS)
@@ -158,12 +172,13 @@ handler := ledgeClient.WrapHTTP(myMux)
 
 ### 4. Install & Use the Remote CLI (Linux & macOS)
 
-Install the portable pure-Go CLI (`./cmd/ledge-cli`) and configure your Ledge
-host/URL and `0600` read-only API token with the interactive TUI (or skip the
-TUI via flags / `LEDGE_*` env vars — see [docs/CLI.md](docs/CLI.md)):
+Install the prebuilt portable pure-Go CLI (`./cmd/ledge-cli`, zero Go/git needed on the target) or run the interactive configurator (`scripts/install-cli.sh` — see [docs/CLI.md](docs/CLI.md)):
 
 ```bash
-# Interactive TUI wizard (Linux & macOS):
+# Quick prebuilt CLI install (Linux & macOS, amd64 & arm64):
+curl -fsSL https://getledge.dev/install.sh | sh
+
+# Or interactive TUI wizard from a local checkout:
 scripts/install-cli.sh
 
 # Or non-interactive with flags/env vars:

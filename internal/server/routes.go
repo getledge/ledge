@@ -112,8 +112,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.loginPasskeyBeginPOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/login/passkey/finish":
 		s.loginPasskeyFinishPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/login/totp":
+		s.loginTOTPGET(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/login/totp":
+		s.loginTOTPPOST(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/setup/passkey":
 		s.setupPasskeyGET(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/setup/totp":
+		s.setupTOTPGET(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/setup/totp":
+		s.setupTOTPPOST(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/setup/") && len(r.URL.Path) > len("/setup/"):
 		s.setupLinkGET(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/setup/") && len(r.URL.Path) > len("/setup/"):

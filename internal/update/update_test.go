@@ -368,4 +368,110 @@ func TestApplySuccessAndRollback(t *testing.T) {
 			t.Fatalf("binary modified on checksum failure")
 		}
 	})
+
+	t.Run("lock_contention_clears_trigger_file", func(t *testing.T) {
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "state")
+		_ = os.MkdirAll(stateDir, 0o700)
+		lockPath := filepath.Join(stateDir, ".update.lock")
+		unlock, err := acquireLock(lockPath)
+		if err != nil {
+			t.Fatalf("acquireLock: %v", err)
+		}
+		defer unlock()
+
+		triggerPath := filepath.Join(stateDir, DefaultTriggerFileName)
+		if err := WriteTrigger(triggerPath); err != nil {
+			t.Fatal(err)
+		}
+
+		err = Apply(context.Background(), ApplyConfig{
+			Version:     "v0.11.0",
+			StateDir:    stateDir,
+			LockFile:    lockPath,
+			TriggerFile: triggerPath,
+		})
+		if err == nil || !strings.Contains(err.Error(), "already running") {
+			t.Fatalf("expected lock contention error, got %v", err)
+		}
+		if TriggerPending(triggerPath) {
+			t.Fatal("trigger file must be cleared on lock contention to prevent systemd.path trigger-limit-hit")
+		}
+	})
+
+	t.Run("symlink_lock_and_chown_refused", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "target")
+		if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(root, "link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := acquireLock(link); err == nil {
+			t.Fatal("expected symlink lock path to be rejected")
+		}
+		if err := chownRegularNoFollow(link, os.Getuid(), os.Getgid()); err == nil {
+			t.Fatal("expected chownRegularNoFollow to reject symlink")
+		}
+	})
+}
+
+func TestAutoModeSkipsPreviouslyRolledBackVersion(t *testing.T) {
+	srv, _ := newMockReleaseServer(t, "v0.12.0", []byte("synthetic-v0.12.0"), false)
+	now := time.Date(2027, 1, 2, 5, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	cachePath := filepath.Join(dir, DefaultCacheFileName)
+	statusPath := filepath.Join(dir, DefaultStatusFileName)
+
+	// Record that v0.12.0 already rolled back.
+	if err := WriteStatus(statusPath, ApplyStatus{
+		State:         "rolled_back",
+		FromVersion:   "v0.11.0",
+		TargetVersion: "v0.12.0",
+		UpdatedAt:     now.Format(time.RFC3339),
+	}, -1, -1); err != nil {
+		t.Fatal(err)
+	}
+
+	applyCalls := 0
+	cfg := RunConfig{
+		Version:    "v0.11.0",
+		PinnedMode: ModeAuto,
+		CachePath:  cachePath,
+		StatusPath: statusPath,
+		Checker: Checker{
+			RepoSlug:    DefaultRepoSlug,
+			ReleaseBase: srv.URL + "/releases",
+			Client:      srv.Client(),
+			Now:         func() time.Time { return now },
+			GOOS:        "linux",
+			GOARCH:      "amd64",
+		},
+		Apply: func(context.Context) error {
+			applyCalls++
+			return nil
+		},
+	}
+
+	status, err := cfg.once(context.Background())
+	if err != nil {
+		t.Fatalf("once: %v", err)
+	}
+	if status != "available" || applyCalls != 0 {
+		t.Fatalf("auto mode must skip rolled-back target v0.12.0: status=%q applyCalls=%d", status, applyCalls)
+	}
+
+	// A strictly newer release (v0.12.1) SHOULD trigger auto-apply.
+	srv2, _ := newMockReleaseServer(t, "v0.12.1", []byte("synthetic-v0.12.1"), false)
+	cfg.Checker.ReleaseBase = srv2.URL + "/releases"
+	cfg.Checker.Client = srv2.Client()
+	status, err = cfg.once(context.Background())
+	if err != nil {
+		t.Fatalf("once v0.12.1: %v", err)
+	}
+	if status != "installing" || applyCalls != 1 {
+		t.Fatalf("auto mode should install newer v0.12.1: status=%q applyCalls=%d", status, applyCalls)
+	}
 }

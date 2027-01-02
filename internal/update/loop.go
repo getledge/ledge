@@ -11,6 +11,7 @@ type RunConfig struct {
 	Version      string
 	PinnedMode   string
 	CachePath    string
+	StatusPath   string
 	StoredMode   func(context.Context) (string, error)
 	Startup      time.Duration
 	SuccessEvery time.Duration
@@ -68,14 +69,39 @@ func Probe(ctx context.Context, cfg RunConfig) (Cache, error) {
 }
 
 func (cfg RunConfig) once(ctx context.Context) (string, error) {
-	mode, status, _, err := cfg.record(ctx)
+	mode, status, cache, err := cfg.record(ctx)
 	if err != nil || status != "available" || mode != ModeAuto || cfg.Apply == nil {
 		return status, err
+	}
+	// Prevent infinite rollback/downtime loops in auto mode if a release already
+	// failed, rolled back, was refused, or is actively running.
+	if cfg.StatusPath != "" {
+		if st, serr := ReadStatus(cfg.StatusPath); serr == nil {
+			if st.State == "running" && isRecentStatusTime(st.UpdatedAt, cfg.Checker.now(), 10*time.Minute) {
+				return "available", nil
+			}
+			if st.TargetVersion == cache.Version && (st.State == "rolled_back" || st.State == "failed" || st.State == "refused") {
+				slog.Warn("update check: skipping auto-apply for previously failed release", "target", cache.Version, "last_state", st.State)
+				return "available", nil
+			}
+		}
 	}
 	if err := cfg.Apply(ctx); err != nil {
 		return "", err
 	}
 	return "installing", nil
+}
+
+func isRecentStatusTime(raw string, now time.Time, window time.Duration) bool {
+	if raw == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return false
+	}
+	age := now.Sub(t)
+	return age >= -time.Minute && age <= window
 }
 
 func (cfg RunConfig) record(ctx context.Context) (mode, status string, cache Cache, err error) {

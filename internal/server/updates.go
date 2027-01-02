@@ -8,7 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 
 	"github.com/getledge/ledge/internal/update"
@@ -38,43 +38,46 @@ type updateView struct {
 }
 
 type updateCacheEntry struct {
+	ino  uint64
 	mod  time.Time
 	size int64
 	data update.Cache
 }
 
-var (
-	updateCacheMu sync.Mutex
-	updateCache   = map[string]updateCacheEntry{}
-)
-
-func readCachedUpdate(path, repoSlug string) (update.Cache, error) {
+func (s *Server) readCachedUpdate() (update.Cache, error) {
+	path := s.updateCachePath
 	if path == "" {
 		return update.Cache{}, nil
 	}
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
-		updateCacheMu.Lock()
-		delete(updateCache, path)
-		updateCacheMu.Unlock()
+		s.updateCacheMu.Lock()
+		s.updateCacheValid = false
+		s.updateCacheMu.Unlock()
 		if errors.Is(err, os.ErrNotExist) {
 			return update.Cache{}, nil
 		}
 		return update.Cache{}, err
 	}
-	updateCacheMu.Lock()
-	if ent, ok := updateCache[path]; ok && ent.mod.Equal(info.ModTime()) && ent.size == info.Size() {
-		updateCacheMu.Unlock()
-		return ent.data, nil
+	var ino uint64
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		ino = st.Ino
 	}
-	updateCacheMu.Unlock()
-	data, err := update.ReadCache(path, repoSlug)
+	s.updateCacheMu.Lock()
+	if s.updateCacheValid && s.updateCacheEnt.ino == ino && s.updateCacheEnt.mod.Equal(info.ModTime()) && s.updateCacheEnt.size == info.Size() {
+		data := s.updateCacheEnt.data
+		s.updateCacheMu.Unlock()
+		return data, nil
+	}
+	s.updateCacheMu.Unlock()
+	data, err := update.ReadCache(path, s.updateRepo)
 	if err != nil {
 		return update.Cache{}, err
 	}
-	updateCacheMu.Lock()
-	updateCache[path] = updateCacheEntry{mod: info.ModTime(), size: info.Size(), data: data}
-	updateCacheMu.Unlock()
+	s.updateCacheMu.Lock()
+	s.updateCacheEnt = updateCacheEntry{ino: ino, mod: info.ModTime(), size: info.Size(), data: data}
+	s.updateCacheValid = true
+	s.updateCacheMu.Unlock()
 	return data, nil
 }
 
@@ -136,7 +139,7 @@ func (s *Server) loadUpdateView(ctx context.Context) updateView {
 		return uv
 	}
 
-	cache, cerr := readCachedUpdate(s.updateCachePath, s.updateRepo)
+	cache, cerr := s.readCachedUpdate()
 	if cerr != nil {
 		return uv
 	}

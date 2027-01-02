@@ -26,7 +26,7 @@ const (
 	DefaultBackupKeyFile = "/etc/ledge/backup.key"
 	DefaultUnit          = "ledge.service"
 	DefaultListenAddr    = "127.0.0.1:8787"
-	DefaultLockFile      = "/run/lock/ledge-update.lock"
+	DefaultLockFile      = "/run/ledge-update.lock"
 	defaultHealthWait    = 30 * time.Second
 )
 
@@ -74,14 +74,14 @@ func Apply(ctx context.Context, cfg ApplyConfig) error {
 
 	unlock, err := acquireLock(cfg.LockFile)
 	if err != nil {
+		// Another update already holds the lock; clear any queued trigger file so
+		// systemd.path (PathExists=) does not loop into trigger-limit-hit.
+		if cfg.TriggerFile != "" {
+			_ = os.Remove(cfg.TriggerFile)
+		}
 		return errors.New("another update is already running")
 	}
 	defer unlock()
-
-	// Remove the trigger file immediately so systemd.path cannot re-fire in a loop.
-	if cfg.TriggerFile != "" {
-		_ = os.Remove(cfg.TriggerFile)
-	}
 
 	uid, gid := dirOwner(cfg.StateDir)
 	writeStatus := func(st ApplyStatus) {
@@ -97,14 +97,22 @@ func Apply(ctx context.Context, cfg ApplyConfig) error {
 			FromVersion: DisplayVersion(cfg.Version),
 			Message:     "In-place updates are disabled for dev builds.",
 		})
+		if cfg.TriggerFile != "" {
+			_ = os.Remove(cfg.TriggerFile)
+		}
 		return errors.New("update refused: dev build")
 	}
 
+	// Write "running" status BEFORE removing TriggerFile so the UI poller never
+	// observes TriggerPending==false alongside a stale prior failed/rolled_back status.
 	writeStatus(ApplyStatus{
 		State:       "running",
 		FromVersion: DisplayVersion(cfg.Version),
 		Message:     "Checking and downloading latest release...",
 	})
+	if cfg.TriggerFile != "" {
+		_ = os.Remove(cfg.TriggerFile)
+	}
 
 	rel, err := cfg.Checker.FetchLatest(ctx)
 	if err != nil {
@@ -369,16 +377,14 @@ func (cfg ApplyConfig) runPreUpgradeBackup(ctx context.Context, uid, gid int) (s
 	name := "pre-upgrade-" + cfg.Now().UTC().Format("20060102T150405Z")
 	if os.Geteuid() == 0 && uid >= 0 && gid >= 0 {
 		defer func() {
-			_ = os.Chown(cfg.BackupDir, uid, gid)
+			_ = chownDirNoFollow(cfg.BackupDir, uid, gid)
 			for _, p := range []string{
 				filepath.Join(cfg.BackupDir, ".backup.lock"),
 				dbPath,
 				dbPath + "-wal",
 				dbPath + "-shm",
 			} {
-				if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
-					_ = os.Chown(p, uid, gid)
-				}
+				_ = chownRegularNoFollow(p, uid, gid)
 			}
 		}()
 	}
@@ -395,9 +401,9 @@ func (cfg ApplyConfig) runPreUpgradeBackup(ctx context.Context, uid, gid int) (s
 	}
 	if os.Geteuid() == 0 && uid >= 0 && gid >= 0 {
 		if man.SnapshotFile != "" {
-			_ = os.Chown(filepath.Join(cfg.BackupDir, man.SnapshotFile), uid, gid)
+			_ = chownRegularNoFollow(filepath.Join(cfg.BackupDir, filepath.Base(man.SnapshotFile)), uid, gid)
 		}
-		_ = os.Chown(filepath.Join(cfg.BackupDir, name+".manifest.json"), uid, gid)
+		_ = chownRegularNoFollow(filepath.Join(cfg.BackupDir, name+".manifest.json"), uid, gid)
 	}
 	return name, nil
 }
@@ -503,13 +509,44 @@ func dirOwner(path string) (int, int) {
 	return -1, -1
 }
 
+func chownRegularNoFollow(path string, uid, gid int) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	return f.Chown(uid, gid)
+}
+
+func chownDirNoFollow(path string, uid, gid int) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.IsDir() {
+		return errors.New("not a directory")
+	}
+	return f.Chown(uid, gid)
+}
+
 func acquireLock(path string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("lock file is not regular")
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()

@@ -249,3 +249,66 @@ func TestAdminUpdatesDevBuildRefusesCheckAndApply(t *testing.T) {
 		t.Fatalf("dev apply: status=%d want 400", code)
 	}
 }
+
+func TestLoginHidesVersionAndUpdatesRoutesEnforceSecurity(t *testing.T) {
+	_, ts, readTok, _, _ := newUpdateTestApp(t, "v0.11.0", func(context.Context) error { return nil }, nil)
+	origin := "http://" + ts.Listener.Addr().String()
+
+	// Unauthenticated /login must not expose the release version string or brand-version pill.
+	loginResp, err := ts.Client().Get(origin + "/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginBody, _ := io.ReadAll(loginResp.Body)
+	loginResp.Body.Close()
+	if strings.Contains(string(loginBody), "v0.11.0") || strings.Contains(string(loginBody), "brand-version") {
+		t.Fatalf("/login must not leak server version")
+	}
+
+	client, csrf := login(t, ts, readTok)
+
+	// Query string on /admin/updates/status must be rejected with 400.
+	qResp, err := client.Get(origin + "/admin/updates/status?from=v0.11.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	qResp.Body.Close()
+	if qResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("query string on /admin/updates/status: status=%d want 400", qResp.StatusCode)
+	}
+
+	// Bad Origin, missing CSRF, and non-form Content-Type must be rejected on POST /admin/updates/*.
+	for _, path := range []string{"/admin/updates/mode", "/admin/updates/check", "/admin/updates/apply"} {
+		// Bad Origin -> 403
+		req, _ := http.NewRequest(http.MethodPost, origin+path, strings.NewReader("csrf="+csrf+"&mode=prompt"))
+		req.Header.Set("Origin", "https://evil.example")
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("POST %s bad Origin: status=%d want 403", path, resp.StatusCode)
+		}
+
+		// Bad Content-Type -> 415
+		req2, _ := http.NewRequest(http.MethodPost, origin+path, strings.NewReader(`{}`))
+		req2.Header.Set("Origin", origin)
+		req2.Header.Set("Content-Type", "application/json")
+		resp2, err := client.Do(req2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp2.Body.Close()
+		if resp2.StatusCode != http.StatusUnsupportedMediaType {
+			t.Fatalf("POST %s bad Content-Type: status=%d want 415", path, resp2.StatusCode)
+		}
+
+		// Bad CSRF -> 403
+		code, _, _ := postForm(t, client, origin, path, url.Values{"csrf": {"wrong"}, "mode": {"prompt"}}, false)
+		if code != http.StatusForbidden {
+			t.Fatalf("POST %s bad CSRF: status=%d want 403", path, code)
+		}
+	}
+}

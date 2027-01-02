@@ -498,6 +498,7 @@ func runServe(args []string) {
 		Version:    Version,
 		PinnedMode: pinnedUpdateMode,
 		CachePath:  updateCachePath,
+		StatusPath: updateStatusPath,
 		StoredMode: func(c context.Context) (string, error) {
 			return store.GetSetting(c, update.ModeKey)
 		},

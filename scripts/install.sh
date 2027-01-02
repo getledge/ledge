@@ -562,9 +562,9 @@ exec ${INSTALL_BIN} update apply \\
   -backup-dir ${BACKUP_DIR} \\
   -backup-key ${BACKUP_KEY_FILE} \\
   -unit ledge.service \\
-  -listen ${LISTEN_ADDR} \\
-  -origin ${ORIGIN} \\
-  -repo ${REPO_SLUG}
+  -listen '${LISTEN_ADDR}' \\
+  -origin '${ORIGIN}' \\
+  -repo '${REPO_SLUG}'
 EOF
 install -m 0755 -o root -g root "${TMP_DIR}/ledge-update" "${UPDATE_HELPER}"
 

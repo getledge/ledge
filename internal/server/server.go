@@ -90,6 +90,9 @@ type Server struct {
 	updateTrigger     string
 	updateCheck       func(context.Context) error
 	updateApply       func(context.Context) error
+	updateCacheMu     sync.Mutex
+	updateCacheEnt    updateCacheEntry
+	updateCacheValid  bool
 	oidc              *oidcClient
 	wa                *webauthn.WebAuthn
 	limiter           *rateLimiter

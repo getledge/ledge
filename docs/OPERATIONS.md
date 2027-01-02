@@ -436,7 +436,7 @@ binary replacement to a root-owned `systemd.path` watcher:
 - **Safe apply flow**: Clicking **Update now** writes `<STATE_DIRECTORY>/update.request`,
   triggering `ledge-update.path` → `ledge-update.service` → `/usr/local/sbin/ledge-update`
   (which ignores all arguments and runs `ledge update apply`). The root helper:
-  1. Removes `update.request` under an exclusive lock (`/run/lock/ledge-update.lock`).
+  1. Removes `update.request` under an exclusive lock (`/run/ledge-update.lock`).
   2. Re-fetches the latest release, verifies `SHA256SUMS`, checks free disk space,
      runs `ldd`, and verifies `<candidate> version` (`cgo_enabled`, `fts5_enabled`,
      `json_enabled`, and expected version).

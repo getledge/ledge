@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -60,14 +61,14 @@ func (c *Checker) targetOS() string {
 	if c.GOOS != "" {
 		return c.GOOS
 	}
-	return "linux"
+	return runtime.GOOS
 }
 
 func (c *Checker) targetArch() string {
 	if c.GOARCH != "" {
 		return c.GOARCH
 	}
-	return "amd64"
+	return runtime.GOARCH
 }
 
 func (c *Checker) now() time.Time {
@@ -158,7 +159,7 @@ func (c *Checker) DownloadBinary(ctx context.Context, rel Release, dstPath strin
 	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Accept", "application/octet-stream")
 
-	resp, err := c.downloadClient().Do(req)
+	resp, err := c.binaryDownloadClient().Do(req)
 	if err != nil {
 		return errors.New("binary download failed")
 	}
@@ -278,7 +279,7 @@ func (c *Checker) getBytes(ctx context.Context, rawURL string, limit int64) ([]b
 	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Accept", "application/octet-stream")
 
-	resp, err := c.downloadClient().Do(req)
+	resp, err := c.binaryDownloadClient().Do(req)
 	if err != nil {
 		return nil, errors.New("download failed")
 	}
@@ -315,14 +316,21 @@ func (c *Checker) downloadClient() *http.Client {
 	if c.Client != nil {
 		return c.Client
 	}
-	return defaultHTTPClient()
+	return defaultHTTPClient(30 * time.Second)
 }
 
-func defaultHTTPClient() *http.Client {
+func (c *Checker) binaryDownloadClient() *http.Client {
+	if c.Client != nil {
+		return c.Client
+	}
+	return defaultHTTPClient(5 * time.Minute)
+}
+
+func defaultHTTPClient(timeout time.Duration) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	return &http.Client{
-		Timeout:   30 * time.Second,
+		Timeout:   timeout,
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {

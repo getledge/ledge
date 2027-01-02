@@ -20,6 +20,8 @@ type alertRuleRow struct {
 
 type alertsView struct {
 	ActiveNav         string
+	AppVersion        string
+	UpdateAvailable   bool
 	CSRF              string
 	Role              string
 	WorkspaceID       string
@@ -276,13 +278,16 @@ func (s *Server) renderAlertsView(w http.ResponseWriter, r *http.Request, sess s
 		return
 	}
 
+	isOp := sess.Role == sqlite.RoleOperator
 	v := alertsView{
 		ActiveNav:         "alerts",
+		AppVersion:        s.appVersion(),
+		UpdateAvailable:   s.hasAvailableUpdate(r.Context(), isOp),
 		CSRF:              sess.CSRF,
 		Role:              sess.Role,
 		WorkspaceID:       sess.WorkspaceID,
 		Subject:           sess.Subject,
-		IsOperator:        sess.Role == sqlite.RoleOperator,
+		IsOperator:        isOp,
 		IsOwner:           sess.Issuer == "owner",
 		AllowLoopbackHTTP: s.allowLoopbackWebhooks(),
 		Deliveries:        deliveries,

@@ -659,19 +659,22 @@ func (s *Server) viewFromQuery(r *http.Request, sess sqlite.Session, f uiForm, q
 	if preset == "" {
 		preset = "custom"
 	}
+	isOp := sess.Role == sqlite.RoleOperator
 	v := view{
-		ActiveNav:   "investigate",
-		CSRF:        sess.CSRF,
-		Role:        sess.Role,
-		WorkspaceID: sess.WorkspaceID,
-		Subject:     sess.Subject,
-		IsOperator:  sess.Role == sqlite.RoleOperator,
-		IsOwner:     sess.Issuer == "owner",
-		Query:       q,
-		Preset:      preset,
-		Generation:  f.Generation,
-		Sequence:    f.Sequence,
-		Status:      copyReady,
+		ActiveNav:       "investigate",
+		AppVersion:      s.appVersion(),
+		UpdateAvailable: s.hasAvailableUpdate(r.Context(), isOp),
+		CSRF:            sess.CSRF,
+		Role:            sess.Role,
+		WorkspaceID:     sess.WorkspaceID,
+		Subject:         sess.Subject,
+		IsOperator:      isOp,
+		IsOwner:         sess.Issuer == "owner",
+		Query:           q,
+		Preset:          preset,
+		Generation:      f.Generation,
+		Sequence:        f.Sequence,
+		Status:          copyReady,
 	}
 	if v.Generation == "" {
 		v.Generation = "1"

@@ -114,25 +114,27 @@ type securityKeyView struct {
 }
 
 type securityView struct {
-	ActiveNav      string
-	Rail           adminRailData
-	CSRF           string
-	Role           string
-	WorkspaceID    string
-	Subject        string
-	IsOperator     bool
-	IsOwner        bool
-	UseTOTP        bool
-	TOTPConfirmed  bool
-	TOTPCreatedAt  string
-	TOTPLastUsedAt string
-	Keys           []securityKeyView
-	Fresh          bool
-	MaxKeys        int
-	Full           bool
-	Only           bool
-	Notice         string
-	Error          string
+	ActiveNav       string
+	AppVersion      string
+	UpdateAvailable bool
+	Rail            adminRailData
+	CSRF            string
+	Role            string
+	WorkspaceID     string
+	Subject         string
+	IsOperator      bool
+	IsOwner         bool
+	UseTOTP         bool
+	TOTPConfirmed   bool
+	TOTPCreatedAt   string
+	TOTPLastUsedAt  string
+	Keys            []securityKeyView
+	Fresh           bool
+	MaxKeys         int
+	Full            bool
+	Only            bool
+	Notice          string
+	Error           string
 }
 
 func deriveWebAuthn(origin string) (*webauthn.WebAuthn, error) {
@@ -860,8 +862,12 @@ func (s *Server) renderSecurityPage(w http.ResponseWriter, r *http.Request, sess
 			}
 		}
 	}
+	isOp := sess.Role == sqlite.RoleOperator
+	updateAvail := s.hasAvailableUpdate(r.Context(), isOp)
 	v := securityView{
-		ActiveNav: "admin",
+		ActiveNav:       "admin",
+		AppVersion:      s.appVersion(),
+		UpdateAvailable: updateAvail,
 		Rail: adminRailData{
 			ActiveSection:   "passkeys",
 			ActiveSources:   activeSources,
@@ -870,12 +876,13 @@ func (s *Server) renderSecurityPage(w http.ResponseWriter, r *http.Request, sess
 			IsOwner:         sess.Issuer == "owner",
 			HealthAlarm:     alarmOn,
 			HealthAlarmMsg:  alarmMsg,
+			UpdateAvailable: updateAvail,
 		},
 		CSRF:           sess.CSRF,
 		Role:           sess.Role,
 		WorkspaceID:    sess.WorkspaceID,
 		Subject:        sess.Subject,
-		IsOperator:     sess.Role == sqlite.RoleOperator,
+		IsOperator:     isOp,
 		IsOwner:        sess.Issuer == "owner",
 		UseTOTP:        s.wa == nil,
 		TOTPConfirmed:  totpConfirmed,

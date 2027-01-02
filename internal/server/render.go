@@ -136,6 +136,8 @@ type savedInfo struct {
 
 type view struct {
 	ActiveNav         string
+	AppVersion        string
+	UpdateAvailable   bool
 	CSRF              string
 	Role              string
 	WorkspaceID       string

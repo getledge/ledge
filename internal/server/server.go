@@ -1,16 +1,19 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/getledge/ledge/internal/alerts"
 	"github.com/getledge/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/update"
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
@@ -33,18 +36,27 @@ type OIDCConfig struct {
 // and authenticated login (OIDC and/or built-in owner password auth); loopback
 // synthetic tokens are forbidden in remote mode.
 type Config struct {
-	Origin          string
-	TLS             bool
-	TrustTLSProxy   bool
-	OwnerAuth       bool
-	MCPAllowTriage  bool
-	Version         string
-	ReadToken       string
-	WriteToken      string
-	OIDC            *OIDCConfig
-	Alerts          *alerts.Engine
-	RateLimitPerSec float64
-	RateBurst       int
+	Origin           string
+	TLS              bool
+	TrustTLSProxy    bool
+	OwnerAuth        bool
+	MCPAllowTriage   bool
+	Version          string
+	Commit           string
+	BuildTime        string
+	UpdateRepo       string
+	UpdatePinnedMode string
+	UpdateCachePath  string
+	UpdateStatusPath string
+	UpdateTrigger    string
+	UpdateCheckFunc  func(context.Context) error
+	UpdateApplyFunc  func(context.Context) error
+	ReadToken        string
+	WriteToken       string
+	OIDC             *OIDCConfig
+	Alerts           *alerts.Engine
+	RateLimitPerSec  float64
+	RateBurst        int
 }
 
 type diagCounters struct {
@@ -69,6 +81,15 @@ type Server struct {
 	trustTLSProxy     bool
 	mcpAllowTriage    bool
 	version           string
+	commit            string
+	buildTime         string
+	updateRepo        string
+	updatePinnedMode  string
+	updateCachePath   string
+	updateStatusPath  string
+	updateTrigger     string
+	updateCheck       func(context.Context) error
+	updateApply       func(context.Context) error
 	oidc              *oidcClient
 	wa                *webauthn.WebAuthn
 	limiter           *rateLimiter
@@ -185,6 +206,18 @@ func NewWithConfig(store *sqlite.Store, cfg Config) (*Server, error) {
 	srv.hasOwnerAuth = cfg.OwnerAuth
 	srv.mcpAllowTriage = cfg.MCPAllowTriage
 	srv.version = cfg.Version
+	srv.commit = cfg.Commit
+	srv.buildTime = cfg.BuildTime
+	srv.updateRepo = strings.TrimSpace(cfg.UpdateRepo)
+	if srv.updateRepo == "" {
+		srv.updateRepo = update.DefaultRepoSlug
+	}
+	srv.updatePinnedMode = strings.TrimSpace(cfg.UpdatePinnedMode)
+	srv.updateCachePath = strings.TrimSpace(cfg.UpdateCachePath)
+	srv.updateStatusPath = strings.TrimSpace(cfg.UpdateStatusPath)
+	srv.updateTrigger = strings.TrimSpace(cfg.UpdateTrigger)
+	srv.updateCheck = cfg.UpdateCheckFunc
+	srv.updateApply = cfg.UpdateApplyFunc
 
 	rate := cfg.RateLimitPerSec
 	if rate <= 0 {

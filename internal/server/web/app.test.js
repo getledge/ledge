@@ -1024,6 +1024,64 @@ test('admin.js scrubs minted token value and csrf on pagehide and reloads on per
   assert.strictEqual(reloaded, true);
 });
 
+test('admin.js polls /admin/updates/status while updating and navigates once version changes', async () => {
+  const ADMIN_JS_PATH = 'internal/server/web/admin.js';
+  const timers = [];
+  let navigatedTo = '';
+  let pollCount = 0;
+  const waitMsg = { textContent: 'waiting' };
+  const waitCard = {
+    getAttribute(attr) {
+      return attr === 'data-from-version' ? 'v0.11.0' : '';
+    },
+    querySelector(sel) {
+      return sel === '[data-update-wait-msg]' ? waitMsg : null;
+    }
+  };
+  const sandbox = {
+    Date,
+    fetch(url) {
+      assert.strictEqual(url, '/admin/updates/status');
+      pollCount++;
+      if (pollCount === 1) {
+        return Promise.reject(new Error('restarting'));
+      }
+      return Promise.resolve({
+        ok: true,
+        json() {
+          return Promise.resolve({ version: 'v0.12.0', updating: false });
+        }
+      });
+    },
+    document: {
+      getElementById() { return null; },
+      querySelectorAll(sel) {
+        return sel === '[data-update-wait]' ? [waitCard] : [];
+      }
+    },
+    window: {
+      addEventListener() {},
+      fetch: true,
+      setTimeout(fn) { timers.push(fn); return timers.length; },
+      location: { assign(u) { navigatedTo = u; } }
+    }
+  };
+  sandbox.window.fetch = sandbox.fetch;
+  vm.runInNewContext(fs.readFileSync(ADMIN_JS_PATH, 'utf8'), sandbox);
+
+  assert.strictEqual(timers.length, 1);
+  timers.shift()(); // first poll fails (service restarting)
+  await new Promise((r) => setTimeout(r, 0));
+  assert.strictEqual(pollCount, 1);
+  assert.strictEqual(navigatedTo, '');
+  assert.strictEqual(timers.length, 1);
+
+  timers.shift()(); // second poll sees v0.12.0
+  await new Promise((r) => setTimeout(r, 0));
+  assert.strictEqual(pollCount, 2);
+  assert.strictEqual(navigatedTo, '/admin/updates');
+});
+
 test('keyboard navigation j/k/Escape and editable target suppression', () => {
   const env = makeEnv();
   const docListeners = {};

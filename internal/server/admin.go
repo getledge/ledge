@@ -30,6 +30,7 @@ type adminRailData struct {
 	IsOwner         bool
 	HealthAlarm     bool
 	HealthAlarmMsg  string
+	UpdateAvailable bool
 }
 
 type sourceTokenView struct {
@@ -63,9 +64,14 @@ type apiTokenView struct {
 
 type adminView struct {
 	ActiveNav               string
+	AppVersion              string
+	UpdateAvailable         bool
 	Section                 string
 	PageTitle               string
 	Rail                    adminRailData
+	Update                  updateView
+	UpdateCheckErr          string
+	UpdateApplying          bool
 	CSRF                    string
 	Role                    string
 	WorkspaceID             string
@@ -543,6 +549,8 @@ func adminPageTitle(section string) string {
 		return "Ledge - Admin · API Tokens"
 	case "health":
 		return "Ledge - Admin · SQLite Health"
+	case "updates":
+		return "Ledge - Admin · Updates"
 	default:
 		return "Ledge - Admin · Sources"
 	}
@@ -605,7 +613,18 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 		}
 	}
 
+	uv := s.loadUpdateView(r.Context())
+	if v.UpdateCheckErr != "" {
+		uv.CheckError = v.UpdateCheckErr
+	}
+	if v.UpdateApplying {
+		uv.Updating = true
+	}
+
 	v.ActiveNav = "admin"
+	v.AppVersion = s.appVersion()
+	v.UpdateAvailable = uv.Ready
+	v.Update = uv
 	v.PageTitle = adminPageTitle(v.Section)
 	v.CSRF = sess.CSRF
 	v.Role = sess.Role
@@ -652,6 +671,7 @@ func (s *Server) renderAdminPage(w http.ResponseWriter, r *http.Request, sess sq
 		IsOwner:         v.IsOwner,
 		HealthAlarm:     alarmOn,
 		HealthAlarmMsg:  alarmMsg,
+		UpdateAvailable: uv.Ready,
 	}
 	wd := s.wsDiag(sess.WorkspaceID)
 	v.IngestAccepted = wd.ingestAccepted.Load()

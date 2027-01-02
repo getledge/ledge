@@ -91,4 +91,43 @@ showIngest(btn.getAttribute("data-ingest-tab"));
 })(ingestBtns[t]);
 }
 }
+
+var waitCards=document.querySelectorAll("[data-update-wait]");
+var waitCard=waitCards&&waitCards.length?waitCards[0]:null;
+if(waitCard&&window.fetch){
+var fromVer=waitCard.getAttribute("data-from-version")||"";
+var waitMsg=waitCard.querySelector?waitCard.querySelector("[data-update-wait-msg]"):null;
+var startedAt=Date.now();
+var maxWaitMs=90000;
+var pollStatus=function(){
+fetch("/admin/updates/status",{credentials:"same-origin",headers:{"Accept":"application/json"}}).then(function(res){
+if(!res.ok)throw new Error("status");
+return res.json();
+}).then(function(data){
+if(data&&data.version&&fromVer&&data.version!==fromVer){
+window.location.assign("/admin/updates");
+return;
+}
+if(data&&!data.updating&&(data.last_state==="rolled_back"||data.last_state==="failed"||data.last_state==="refused")){
+if(waitMsg&&data.last_message){
+waitMsg.textContent=data.last_message;
+}
+window.setTimeout(function(){window.location.assign("/admin/updates");},1200);
+return;
+}
+if(Date.now()-startedAt<maxWaitMs){
+window.setTimeout(pollStatus,2000);
+}else if(waitMsg){
+waitMsg.textContent="Update is taking longer than expected. Use Refresh status or check journalctl -u ledge-update.service.";
+}
+}).catch(function(){
+if(Date.now()-startedAt<maxWaitMs){
+window.setTimeout(pollStatus,2000);
+}else if(waitMsg){
+waitMsg.textContent="Could not reconnect to Ledge yet. Refresh this page once the service restarts.";
+}
+});
+};
+window.setTimeout(pollStatus,2000);
+}
 })();

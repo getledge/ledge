@@ -1,0 +1,163 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version string for dry-run build (e.g. v0.11.0-rc1); does not publish a GitHub Release"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "1"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: 1.27.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - run: go mod verify
+      - run: test -z "$(gofmt -l .)"
+      - run: go test -race -count=1 -tags "fts5 sqlite_omit_load_extension" ./...
+      - run: cd sdk && CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 go test -count=1 ./... && CGO_ENABLED=1 go test -race -count=1 ./... && CGO_ENABLED=0 go vet ./...
+      - run: go vet -tags "fts5 sqlite_omit_load_extension" ./...
+      - run: node --test internal/server/web/app.test.js
+      - run: go install github.com/zricethezav/gitleaks/v8@v8.30.1
+      - run: gitleaks dir --redact --no-banner
+      - run: gitleaks git --redact --no-banner
+
+  build-and-publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: 1.27.3
+
+      - name: Determine release version and build timestamp
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+            PUBLISH="false"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+            PUBLISH="true"
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([._+-][A-Za-z0-9._+-]+)?$'; then
+            echo "ERROR: invalid release version: $VERSION" >&2
+            exit 1
+          fi
+          BUILD_TIME="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_time=$BUILD_TIME" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+
+      - name: Download and verify Go modules
+        run: |
+          go mod download
+          go mod verify
+
+      - name: Build reproducible server binary (linux/amd64, glibc 2.35 baseline via ubuntu:22.04)
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/ledge-release"
+          mkdir -p "$OUT_DIR"
+          GOROOT_DIR="$(go env GOROOT)"
+          GOMODCACHE_DIR="$(go env GOMODCACHE)"
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${OUT_DIR}:/out" \
+            -v "${GOROOT_DIR}:/usr/local/go:ro" \
+            -v "${GOMODCACHE_DIR}:/go/pkg/mod:ro" \
+            -e PATH="/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -e GOMODCACHE="/go/pkg/mod" \
+            -e GOPROXY="off" \
+            -e GOTOOLCHAIN="local" \
+            ubuntu:22.04 \
+            bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends gcc libc6-dev git ca-certificates >/dev/null
+              git config --global --add safe.directory /src
+              cd /src
+              ./scripts/build-release.sh "$1" /out "$2"
+            ' -- "${{ steps.meta.outputs.version }}" "${{ steps.meta.outputs.build_time }}"
+
+      - name: Verify server binary on Ubuntu 24.04 host and record glibc baseline
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/ledge-release"
+          SERVER_BIN="${OUT_DIR}/ledge-${{ steps.meta.outputs.version }}-linux-amd64"
+          "$SERVER_BIN" version
+          ldd "$SERVER_BIN"
+          echo "Max GLIBC symbols required:"
+          objdump -T "$SERVER_BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 5
+
+      - name: Build reproducible portable CLI binaries (linux & darwin, amd64 & arm64)
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/ledge-release"
+          ./scripts/build-cli-release.sh "${{ steps.meta.outputs.version }}" "$OUT_DIR" "${{ steps.meta.outputs.build_time }}"
+
+      - name: Verify unified SHA256SUMS
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/ledge-release"
+          cd "$OUT_DIR"
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/ledge-release"
+          VERSION="${{ steps.meta.outputs.version }}"
+          PRERELEASE_FLAG=""
+          case "$VERSION" in
+            *-*) PRERELEASE_FLAG="--prerelease" ;;
+          esac
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" --clobber \
+              "${OUT_DIR}/ledge-${VERSION}-linux-amd64" \
+              "${OUT_DIR}/ledge-cli-${VERSION}-linux-amd64" \
+              "${OUT_DIR}/ledge-cli-${VERSION}-linux-arm64" \
+              "${OUT_DIR}/ledge-cli-${VERSION}-darwin-amd64" \
+              "${OUT_DIR}/ledge-cli-${VERSION}-darwin-arm64" \
+              "${OUT_DIR}/SHA256SUMS"
+          else
+            gh release create "$VERSION" \
+              --verify-tag \
+              --title "Ledge ${VERSION}" \
+              --generate-notes \
+              $PRERELEASE_FLAG \
+              "${OUT_DIR}/ledge-${VERSION}-linux-amd64" \
+              "${OUT_DIR}/ledge-cli-${VERSION}-linux-amd64" \
+              "${OUT_DIR}/ledge-cli-${VERSION}-linux-arm64" \
+              "${OUT_DIR}/ledge-cli-${VERSION}-darwin-amd64" \
+              "${OUT_DIR}/ledge-cli-${VERSION}-darwin-arm64" \
+              "${OUT_DIR}/SHA256SUMS"
+          fi

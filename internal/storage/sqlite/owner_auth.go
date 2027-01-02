@@ -92,6 +92,15 @@ CREATE TABLE IF NOT EXISTS webauthn_challenges (
 	data TEXT NOT NULL,
 	expires_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS owner_totp (
+	username TEXT PRIMARY KEY,
+	secret BLOB NOT NULL,
+	last_step INTEGER NOT NULL DEFAULT -1,
+	confirmed_at INTEGER,
+	created_at INTEGER NOT NULL,
+	last_used_at INTEGER,
+	FOREIGN KEY (username) REFERENCES owner_accounts(username) ON DELETE CASCADE
+);
 `
 
 // OwnerAccount represents a local single-node operator account authenticated
@@ -259,6 +268,9 @@ func (s *Store) EnsureOwnerAndCreateSetupLink(ctx context.Context, username, wor
 		}
 		if resetPasskeys {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM owner_passkeys WHERE username = ?`, username); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM owner_totp WHERE username = ?`, username); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE issuer = 'owner' AND subject = ? AND revoked_at IS NULL`, nowMicro, username); err != nil {

@@ -21,14 +21,55 @@
 {{template "admin-alarm-bar" .Rail}}
 <div class="page-head">
 <div>
+{{if .UseTOTP}}
+<h2 class="page-title">Authenticator &amp; Owner 2FA</h2>
+<p class="page-sub">Every sign-in requires both your password and a 6-digit TOTP authenticator code. (WebAuthn passkeys require a DNS domain name.)</p>
+{{else}}
 <h2 class="page-title">Passkeys &amp; Owner 2FA</h2>
 <p class="page-sub">Every sign-in requires both your password and a verified passkey. Register a backup device so you are never locked out.</p>
+{{end}}
 </div>
+{{if .UseTOTP}}
+<span class="badge b-ok"><span class="dot dot-ok" aria-hidden="true"></span>2FA Authenticator Enforced</span>
+{{else}}
 <span class="badge b-ok"><span class="dot dot-ok" aria-hidden="true"></span>2FA Passkey Enforced</span>
+{{end}}
 </div>
 {{if .Notice}}<p class="notice-banner" role="status">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="login-error" role="alert">{{.Error}}</p>{{end}}
 
+{{if .UseTOTP}}
+<div class="admin-mid-grid">
+<section class="card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Authenticator App (TOTP)</h3>
+{{if .TOTPConfirmed}}<span class="badge b-ok">Active</span>{{else}}<span class="badge b-warn">Not configured</span>{{end}}
+</div>
+<span class="meta-muted">Account: {{.Subject}}</span>
+</div>
+<div class="detail-body-inner">
+<dl class="detail-meta compact-meta">
+<dt>Status</dt><dd>{{if .TOTPConfirmed}}Enforced on every sign-in (RFC 6238 SHA1, 6 digits, 30s){{else}}Not configured{{end}}</dd>
+<dt>Enrolled (UTC)</dt><dd>{{.TOTPCreatedAt}}</dd>
+<dt>Last Used (UTC)</dt><dd>{{.TOTPLastUsedAt}}</dd>
+</dl>
+</div>
+</section>
+
+<section class="card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Reset or Upgrade to Passkeys</h3>
+</div>
+</div>
+<div class="detail-body-inner">
+<p class="meta-muted">To rotate your authenticator app, run <code>ledge setup-owner -state &lt;STATE_DIRECTORY&gt; -username {{.Subject}} -reset-passkeys</code> on the server while stopped and open the one-time setup link.</p>
+<p class="meta-muted">WebAuthn passkeys require a DNS domain name (browsers forbid IP literals as WebAuthn RP IDs). When you switch <code>-origin</code> to a domain, Ledge automatically switches owner 2FA to passkeys.</p>
+</div>
+</section>
+</div>
+{{else}}
 <div class="admin-mid-grid">
 <section class="card">
 <div class="panel-header">
@@ -106,6 +147,7 @@
 </div>
 </section>
 </div>
+{{end}}
 </div>
 </div>
 </main>

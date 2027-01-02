@@ -92,14 +92,14 @@ var setupPasswordTmpl = template.Must(template.New("setup-password").Parse(`<!DO
 {{else}}
 <div class="step-pills" aria-hidden="true"><span class="step-bar step-on"></span><span class="step-bar"></span></div>
 <h2 class="login-step-title">Set your owner password</h2>
-<p class="login-sub">Step 1 of 2 for <strong>{{.Username}}</strong> (workspace <code>{{.WorkspaceID}}</code>). Next you will add a passkey.</p>
+<p class="login-sub">Step 1 of 2 for <strong>{{.Username}}</strong> (workspace <code>{{.WorkspaceID}}</code>). {{if .UseTOTP}}Next you will set up an authenticator app (TOTP).{{else}}Next you will add a passkey.{{end}}</p>
 {{if .Error}}<p class="login-error" role="alert">{{.Error}}</p>{{end}}
 <form class="login-form" method="POST" action="/setup/{{.Token}}">
 <label for="setup-password">Password (at least 12 characters)</label>
 <input id="setup-password" type="password" name="password" required minlength="12" maxlength="128" autocomplete="new-password">
 <label for="setup-confirm">Confirm password</label>
 <input id="setup-confirm" type="password" name="confirm" required minlength="12" maxlength="128" autocomplete="new-password">
-<button type="submit" class="btn-primary">Continue to passkey</button>
+<button type="submit" class="btn-primary">{{if .UseTOTP}}Continue to authenticator{{else}}Continue to passkey{{end}}</button>
 </form>
 {{end}}
 </main>
@@ -114,21 +114,25 @@ type securityKeyView struct {
 }
 
 type securityView struct {
-	ActiveNav   string
-	Rail        adminRailData
-	CSRF        string
-	Role        string
-	WorkspaceID string
-	Subject     string
-	IsOperator  bool
-	IsOwner     bool
-	Keys        []securityKeyView
-	Fresh       bool
-	MaxKeys     int
-	Full        bool
-	Only        bool
-	Notice      string
-	Error       string
+	ActiveNav      string
+	Rail           adminRailData
+	CSRF           string
+	Role           string
+	WorkspaceID    string
+	Subject        string
+	IsOperator     bool
+	IsOwner        bool
+	UseTOTP        bool
+	TOTPConfirmed  bool
+	TOTPCreatedAt  string
+	TOTPLastUsedAt string
+	Keys           []securityKeyView
+	Fresh          bool
+	MaxKeys        int
+	Full           bool
+	Only           bool
+	Notice         string
+	Error          string
 }
 
 func deriveWebAuthn(origin string) (*webauthn.WebAuthn, error) {
@@ -558,13 +562,19 @@ func (s *Server) setupLinkPOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stagedTok, err := s.createStagedOwnerSession(r.Context(), updated.WorkspaceID, updated.Username, sqlite.SessionStagePasskeyEnroll, stagedEnrollTTL)
+	stage := sqlite.SessionStagePasskeyEnroll
+	nextPath := "/setup/passkey"
+	if s.wa == nil {
+		stage = sqlite.SessionStageTOTPEnroll
+		nextPath = "/setup/totp"
+	}
+	stagedTok, err := s.createStagedOwnerSession(r.Context(), updated.WorkspaceID, updated.Username, stage, stagedEnrollTTL)
 	if err != nil {
 		http.Error(w, "service busy", http.StatusServiceUnavailable)
 		return
 	}
 	s.setSessionCookieTTL(w, stagedTok, stagedEnrollTTL)
-	http.Redirect(w, r, "/setup/passkey", http.StatusSeeOther)
+	http.Redirect(w, r, nextPath, http.StatusSeeOther)
 }
 
 func (s *Server) renderSetupPassword(w http.ResponseWriter, status int, tok, username, workspaceID, errMsg string, invalid bool) {
@@ -575,12 +585,14 @@ func (s *Server) renderSetupPassword(w http.ResponseWriter, status int, tok, use
 		Token       string
 		Username    string
 		WorkspaceID string
+		UseTOTP     bool
 		Error       string
 		Invalid     bool
 	}{
 		Token:       tok,
 		Username:    username,
 		WorkspaceID: workspaceID,
+		UseTOTP:     s.wa == nil,
 		Error:       errMsg,
 		Invalid:     invalid,
 	})
@@ -836,6 +848,18 @@ func (s *Server) renderSecurityPage(w http.ResponseWriter, r *http.Request, sess
 		sdCopy := sd
 		alarmOn, alarmMsg = healthAlarmSummary(&sdCopy)
 	}
+	var totpConfirmed bool
+	totpCreated := "not enrolled"
+	totpLastUsed := "never"
+	if s.wa == nil {
+		if tst, terr := s.store.GetOwnerTOTPStatus(r.Context(), sess.Subject); terr == nil && tst.Confirmed {
+			totpConfirmed = true
+			totpCreated = formatMicroTime(tst.CreatedAt)
+			if tst.LastUsedAt != nil {
+				totpLastUsed = formatMicroTime(*tst.LastUsedAt)
+			}
+		}
+	}
 	v := securityView{
 		ActiveNav: "admin",
 		Rail: adminRailData{
@@ -847,19 +871,23 @@ func (s *Server) renderSecurityPage(w http.ResponseWriter, r *http.Request, sess
 			HealthAlarm:     alarmOn,
 			HealthAlarmMsg:  alarmMsg,
 		},
-		CSRF:        sess.CSRF,
-		Role:        sess.Role,
-		WorkspaceID: sess.WorkspaceID,
-		Subject:     sess.Subject,
-		IsOperator:  sess.Role == sqlite.RoleOperator,
-		IsOwner:     sess.Issuer == "owner",
-		Keys:        kv,
-		Fresh:       s.isFreshSession(sess),
-		MaxKeys:     sqlite.MaxOwnerPasskeys,
-		Full:        len(kv) >= sqlite.MaxOwnerPasskeys,
-		Only:        len(kv) <= 1,
-		Notice:      notice,
-		Error:       errMsg,
+		CSRF:           sess.CSRF,
+		Role:           sess.Role,
+		WorkspaceID:    sess.WorkspaceID,
+		Subject:        sess.Subject,
+		IsOperator:     sess.Role == sqlite.RoleOperator,
+		IsOwner:        sess.Issuer == "owner",
+		UseTOTP:        s.wa == nil,
+		TOTPConfirmed:  totpConfirmed,
+		TOTPCreatedAt:  totpCreated,
+		TOTPLastUsedAt: totpLastUsed,
+		Keys:           kv,
+		Fresh:          s.isFreshSession(sess),
+		MaxKeys:        sqlite.MaxOwnerPasskeys,
+		Full:           len(kv) >= sqlite.MaxOwnerPasskeys,
+		Only:           len(kv) <= 1,
+		Notice:         notice,
+		Error:          errMsg,
 	}
 	var bw boundedWriter
 	if err := tmpl.ExecuteTemplate(&bw, "security-page", v); err != nil || bw.overflow {

@@ -16,6 +16,7 @@ import (
 type loginPageData struct {
 	Local     bool
 	OwnerAuth bool
+	UseTOTP   bool
 	OIDC      bool
 	Username  string
 	Notice    string
@@ -40,7 +41,11 @@ var loginTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
 </div>
 {{if .OwnerAuth}}
 <div class="step-pills" aria-hidden="true"><span class="step-bar step-on"></span><span class="step-bar"></span></div>
+{{if .UseTOTP}}
+<p class="login-sub">Step 1 of 2 — Sign in with your password, then confirm with your authenticator code.</p>
+{{else}}
 <p class="login-sub">Step 1 of 2 — Sign in with your password, then confirm with your passkey.</p>
+{{end}}
 {{else}}
 <p class="login-sub">Single-node structured logs &amp; error tracking</p>
 {{end}}
@@ -52,7 +57,7 @@ var loginTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
 <input id="login-username" type="text" name="username" required maxlength="64" autocomplete="username" value="{{.Username}}" placeholder="owner username">
 <label for="login-password">Password</label>
 <input id="login-password" type="password" name="password" required maxlength="128" autocomplete="current-password">
-<button type="submit" class="btn-primary">Continue to passkey</button>
+<button type="submit" class="btn-primary">{{if .UseTOTP}}Continue to authenticator{{else}}Continue to passkey{{end}}</button>
 </form>
 {{end}}
 {{if .Local}}
@@ -79,6 +84,7 @@ func (s *Server) renderLoginWithNotice(w http.ResponseWriter, status int, userna
 	_ = loginTmpl.Execute(w, loginPageData{
 		Local:     s.hasLocal,
 		OwnerAuth: s.hasOwnerAuth,
+		UseTOTP:   s.hasOwnerAuth && s.wa == nil,
 		OIDC:      s.oidc != nil,
 		Username:  username,
 		Notice:    notice,
@@ -215,12 +221,40 @@ func (s *Server) loginOwnerPOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.wa == nil {
+		hasTOTP, err := s.store.HasConfirmedOwnerTOTP(r.Context(), acct.Username)
+		if err != nil {
+			http.Error(w, "service busy", http.StatusServiceUnavailable)
+			return
+		}
+		if !hasTOTP {
+			// Password alone never signs in and never enrolls TOTP;
+			// first 2FA enrollment requires a one-time setup link from `ledge setup-owner`.
+			s.diag.authDenied.Add(1)
+			s.renderLogin(w, http.StatusForbidden, username, "Your authenticator app is not set up yet. Run `ledge setup-owner` on the server and open the one-time setup link.")
+			return
+		}
+		stagedTok, err := s.createStagedOwnerSession(r.Context(), acct.WorkspaceID, acct.Username, sqlite.SessionStageTOTPLogin, stagedLoginTTL)
+		if err != nil {
+			if errors.Is(err, sqlite.ErrBusy) {
+				w.Header().Set("Retry-After", "5")
+				http.Error(w, "service busy", http.StatusServiceUnavailable)
+				return
+			}
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		s.setSessionCookieTTL(w, stagedTok, stagedLoginTTL)
+		http.Redirect(w, r, "/login/totp", http.StatusSeeOther)
+		return
+	}
+
 	keys, err := s.store.ListOwnerPasskeys(r.Context(), acct.Username)
 	if err != nil {
 		http.Error(w, "service busy", http.StatusServiceUnavailable)
 		return
 	}
-	if s.wa == nil || len(keys) == 0 {
+	if len(keys) == 0 {
 		// Password alone never signs in and never enrolls the first passkey;
 		// first passkey enrollment requires a one-time setup link from `ledge setup-owner`.
 		s.diag.authDenied.Add(1)

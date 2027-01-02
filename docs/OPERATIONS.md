@@ -26,7 +26,37 @@ isolated `GOCACHE` directories, confirms identical SHA-256 bytes, writes
 
 ```bash
 scripts/build-release.sh <VERSION> <RELEASE_OUTPUT_DIR>
+scripts/build-cli-release.sh <VERSION> <RELEASE_OUTPUT_DIR>
 ```
+
+GitHub Releases (`.github/workflows/release.yml`, triggered on `v*` tags)
+builds the reproducible `linux/amd64` server binary on an Ubuntu 22.04 glibc
+2.35 baseline plus the pure-Go portable CLI binaries (`linux/amd64`,
+`linux/arm64`, `darwin/amd64`, `darwin/arm64`) and attaches a unified
+`SHA256SUMS` file.
+
+### Automated single-node server install (`scripts/install-server.sh`)
+
+On a fresh `linux/amd64` host with `systemd`, `scripts/install-server.sh`
+downloads and SHA-256 verifies `ledge-<VERSION>-linux-amd64`, verifies `ldd`
+and `ledge version` (SQLite FTS5/JSON), creates the `ledge` account and `0700`
+directories, installs `ledge.service` and `ledge-backup.timer`, configures
+Caddy with automatic HTTPS, and prints the one-time owner setup link:
+
+```bash
+# Domain mode (Caddy Let's Encrypt domain cert + WebAuthn passkey 2FA):
+curl -fsSL https://getledge.dev/install-server.sh | sudo sh -s -- \
+  --domain <PUBLIC_HOST> --username <OWNER_USER> --yes
+
+# IP address cert mode (Caddy Let's Encrypt shortlived IP cert + TOTP 2FA):
+curl -fsSL https://getledge.dev/install-server.sh | sudo sh -s -- \
+  --ip <PUBLIC_IP> --username <OWNER_USER> --yes
+```
+
+Ensure TCP ports `80` and `443` are reachable for Let's Encrypt HTTP-01 /
+TLS-ALPN-01 validation. Because WebAuthn forbids IP literals as RP IDs, Ledge
+automatically switches `-owner-auth` second-factor verification to RFC 6238
+TOTP authenticator codes whenever `-origin` uses an IP address.
 
 Before installing or upgrading any binary, verify its checksum, embedded SQLite
 features (via in-memory `:memory:` probe without creating files), and dynamic
@@ -88,7 +118,7 @@ outside version control (do not ship `.env` files in repositories):
 | `-tls-cert` | *(empty)* | `<TLS_CERT_PATH>` (PEM certificate chain) |
 | `-tls-key` | *(empty)* | `<TLS_KEY_PATH>` (`0600` PEM private key) |
 | `-trust-tls-proxy` | `false` | Trust a local loopback reverse proxy (e.g., Caddy) for TLS termination; strictly requires loopback `-listen`, `https://` `-origin`, and `-owner-auth` or OIDC, and uses proxy-overwritten `X-Real-IP` for per-IP auth rate limiting |
-| `-owner-auth` | `false` | Enable built-in owner password (Argon2id) + WebAuthn passkey 2FA sign-in (bootstrap via `ledge setup-owner`) |
+| `-owner-auth` | `false` | Enable built-in owner password (Argon2id) + 2FA sign-in: WebAuthn passkeys on DNS origins, or RFC 6238 TOTP authenticator codes on IP literal origins (bootstrap via `ledge setup-owner`) |
 | `-oidc-issuer` | *(empty)* | `https://<OIDC_ISSUER>` (exact `iss` claim) |
 | `-oidc-client-id` | *(empty)* | `<OIDC_CLIENT_ID>` |
 | `-oidc-client-secret-file` | *(empty)* | `<OIDC_SECRET_FILE>` (`0600`, optional for public PKCE clients) |

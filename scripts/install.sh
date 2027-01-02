@@ -36,7 +36,9 @@ NON_INTERACTIVE="${LEDGE_NON_INTERACTIVE:-0}"
 
 SERVICE_USER="ledge"
 INSTALL_BIN="/usr/local/bin/ledge"
+UPDATE_HELPER="/usr/local/sbin/ledge-update"
 STATE_DIR="/var/lib/ledge"
+UPDATE_TRIGGER="${STATE_DIR}/update.request"
 BACKUP_DIR="/var/backups/ledge"
 CONFIG_DIR="/etc/ledge"
 BACKUP_KEY_FILE="${CONFIG_DIR}/backup.key"
@@ -364,6 +366,7 @@ else
   die "Either --domain <fqdn> or --ip <public-ip|auto> is required"
 fi
 
+! has_newline_or_cr "$REPO_SLUG" && printf '%s' "$REPO_SLUG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' || die "Invalid LEDGE_REPO_SLUG: $REPO_SLUG"
 ! has_newline_or_cr "$USERNAME" && printf '%s' "$USERNAME" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$' || die "Invalid --username: $USERNAME"
 ! has_newline_or_cr "$WORKSPACE" && printf '%s' "$WORKSPACE" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' || die "Invalid --workspace: $WORKSPACE"
 validate_loopback_listen "$LISTEN_ADDR" || die "--listen must be a loopback address with port (e.g. 127.0.0.1:8787)"
@@ -531,6 +534,8 @@ ExecStart=${INSTALL_BIN} serve \\
   -origin ${ORIGIN} \\
   -trust-tls-proxy \\
   -owner-auth \\
+  -update-trigger ${UPDATE_TRIGGER} \\
+  -update-repo ${REPO_SLUG} \\
   -disk-reserve-bytes 104857600 \\
   -disk-reserve-percent 20
 Restart=on-failure
@@ -541,6 +546,46 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=${STATE_DIR}
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+info "Installing hardened in-place update helper (${UPDATE_HELPER}) and systemd path trigger..."
+mkdir -p /usr/local/sbin
+cat > "${TMP_DIR}/ledge-update" <<EOF
+#!/bin/sh
+# Arguments are ignored. Applies the latest verified Ledge GitHub Release.
+exec ${INSTALL_BIN} update apply \\
+  -state ${STATE_DIR} \\
+  -binary ${INSTALL_BIN} \\
+  -backup-dir ${BACKUP_DIR} \\
+  -backup-key ${BACKUP_KEY_FILE} \\
+  -unit ledge.service \\
+  -listen '${LISTEN_ADDR}' \\
+  -origin '${ORIGIN}' \\
+  -repo '${REPO_SLUG}'
+EOF
+install -m 0755 -o root -g root "${TMP_DIR}/ledge-update" "${UPDATE_HELPER}"
+
+cat > /etc/systemd/system/ledge-update.service <<EOF
+[Unit]
+Description=Ledge Verified In-Place Update Helper
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${UPDATE_HELPER}
+EOF
+
+cat > /etc/systemd/system/ledge-update.path <<EOF
+[Unit]
+Description=Watch for Ledge In-Place Update Requests
+
+[Path]
+PathExists=${UPDATE_TRIGGER}
+Unit=ledge-update.service
 
 [Install]
 WantedBy=multi-user.target
@@ -585,6 +630,7 @@ fi
 
 systemctl daemon-reload
 systemctl enable --now ledge.service
+systemctl enable --now ledge-update.path
 if [ "$NO_BACKUP_TIMER" != "1" ]; then
   systemctl enable --now ledge-backup.timer
 fi

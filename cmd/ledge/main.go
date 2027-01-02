@@ -24,6 +24,7 @@ import (
 	"github.com/getledge/ledge/internal/server"
 	"github.com/getledge/ledge/internal/ship"
 	"github.com/getledge/ledge/internal/storage/sqlite"
+	"github.com/getledge/ledge/internal/update"
 )
 
 type cliConfig struct {
@@ -49,6 +50,9 @@ type cliConfig struct {
 	checkpointInterval time.Duration
 	diskReserveBytes   int64
 	diskReservePercent float64
+	updateMode         string
+	updateTrigger      string
+	updateRepo         string
 }
 
 func validateStartupConfig(cfg cliConfig) (isLoopback bool, useTLS bool, err error) {
@@ -143,6 +147,12 @@ func dispatchSubcommandWithStdin(ctx context.Context, args []string, stdin io.Re
 	case "setup-owner":
 		if err := runSetupOwnerCLI(args[1:], stdout); err != nil {
 			slog.Error("setup-owner failed", "err", err.Error())
+			return true, 1
+		}
+		return true, 0
+	case "update":
+		if err := runUpdateCLI(ctx, args[1:], stdout, stderr); err != nil {
+			slog.Error("update failed", "err", err.Error())
 			return true, 1
 		}
 		return true, 0
@@ -380,6 +390,9 @@ func parseServeFlags(args []string, errHandling flag.ErrorHandling) (cliConfig, 
 	fs.DurationVar(&cfg.checkpointInterval, "checkpoint-interval", 5*time.Second, "background checkpoint worker interval")
 	fs.Int64Var(&cfg.diskReserveBytes, "disk-reserve-bytes", 100<<20, "minimum free disk bytes before disk guard rejects ingest")
 	fs.Float64Var(&cfg.diskReservePercent, "disk-reserve-percent", 20.0, "minimum free disk percentage before disk guard rejects ingest")
+	fs.StringVar(&cfg.updateMode, "update-mode", "", "optional pinned update policy override: prompt, auto, or off (env LEDGE_UPDATE_MODE)")
+	fs.StringVar(&cfg.updateTrigger, "update-trigger", "", "optional absolute trigger file path inside -state watched by systemd ledge-update.path")
+	fs.StringVar(&cfg.updateRepo, "update-repo", update.DefaultRepoSlug, "GitHub release repository slug (owner/repo) for update checks")
 	if err := fs.Parse(args); err != nil {
 		return cliConfig{}, false, err
 	}
@@ -450,13 +463,74 @@ func runServe(args []string) {
 	store.SetCheckpointConfig(cpCfg)
 	store.StartBackgroundMaintenance()
 
+	updateRepo := strings.TrimSpace(cfg.updateRepo)
+	if updateRepo == "" {
+		updateRepo = update.DefaultRepoSlug
+	}
+	if !update.IsValidRepoSlug(updateRepo) {
+		fatal("invalid -update-repo")
+	}
+	pinnedUpdateMode := strings.TrimSpace(cfg.updateMode)
+	if pinnedUpdateMode == "" {
+		pinnedUpdateMode = strings.TrimSpace(os.Getenv("LEDGE_UPDATE_MODE"))
+	}
+	if pinnedUpdateMode != "" {
+		if _, ok := update.ParseMode(pinnedUpdateMode); !ok {
+			fatal("invalid update mode (must be prompt, auto, or off)")
+		}
+	}
+	updateTrigger := strings.TrimSpace(cfg.updateTrigger)
+	if updateTrigger != "" {
+		if !filepath.IsAbs(updateTrigger) {
+			fatal("-update-trigger must be an absolute path")
+		}
+		cleanTrigger := filepath.Clean(updateTrigger)
+		rel, err := filepath.Rel(abs, cleanTrigger)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			fatal("-update-trigger must be inside -state")
+		}
+		updateTrigger = cleanTrigger
+	}
+
+	updateCachePath := filepath.Join(abs, update.DefaultCacheFileName)
+	updateStatusPath := filepath.Join(abs, update.DefaultStatusFileName)
+	updateRunCfg := update.RunConfig{
+		Version:    Version,
+		PinnedMode: pinnedUpdateMode,
+		CachePath:  updateCachePath,
+		StatusPath: updateStatusPath,
+		StoredMode: func(c context.Context) (string, error) {
+			return store.GetSetting(c, update.ModeKey)
+		},
+		Checker: update.Checker{RepoSlug: updateRepo},
+	}
+	var updateApplyFn func(context.Context) error
+	if updateTrigger != "" {
+		updateApplyFn = func(context.Context) error {
+			return update.WriteTrigger(updateTrigger)
+		}
+		updateRunCfg.Apply = updateApplyFn
+	}
+
 	srvCfg := server.Config{
-		Origin:         cfg.origin,
-		TLS:            useTLS,
-		TrustTLSProxy:  cfg.trustTLSProxy,
-		OwnerAuth:      cfg.ownerAuth,
-		MCPAllowTriage: cfg.mcpAllowTriage,
-		Version:        Version,
+		Origin:           cfg.origin,
+		TLS:              useTLS,
+		TrustTLSProxy:    cfg.trustTLSProxy,
+		OwnerAuth:        cfg.ownerAuth,
+		MCPAllowTriage:   cfg.mcpAllowTriage,
+		Version:          Version,
+		Commit:           Commit,
+		BuildTime:        BuildTime,
+		UpdateRepo:       updateRepo,
+		UpdatePinnedMode: pinnedUpdateMode,
+		UpdateCachePath:  updateCachePath,
+		UpdateStatusPath: updateStatusPath,
+		UpdateTrigger:    updateTrigger,
+		UpdateCheckFunc: func(c context.Context) error {
+			_, err := update.Probe(c, updateRunCfg)
+			return err
+		},
+		UpdateApplyFunc: updateApplyFn,
 	}
 	if srvCfg.Origin == "" {
 		scheme := "http://"
@@ -539,8 +613,12 @@ func runServe(args []string) {
 		}
 	}
 
+	updateCtx, cancelUpdates := context.WithCancel(context.Background())
+	defer cancelUpdates()
+	go update.Run(updateCtx, updateRunCfg)
+
 	go func() {
-		slog.Info("ready", "origin", srvCfg.Origin, "tls", useTLS)
+		slog.Info("ready", "origin", srvCfg.Origin, "version", update.DisplayVersion(Version), "tls", useTLS)
 		var serveErr error
 		if useTLS {
 			serveErr = httpSrv.ListenAndServeTLS(cfg.tlsCert, cfg.tlsKey)
@@ -555,6 +633,7 @@ func runServe(args []string) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
+	cancelUpdates()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()

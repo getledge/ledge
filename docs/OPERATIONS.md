@@ -129,6 +129,9 @@ outside version control (do not ship `.env` files in repositories):
 | `-checkpoint-interval` | `5s` | Background passive checkpoint interval while active |
 | `-disk-reserve-bytes` | `104857600` (`100 MiB`) | Minimum free bytes on `<STATE_DIRECTORY>` filesystem |
 | `-disk-reserve-percent` | `20.0` | Minimum free disk percentage (whichever of bytes or percent is more protective) |
+| `-update-mode` | *(empty; default `prompt`)* | Optional pinned update policy (`prompt`, `auto`, or `off`; also honors `LEDGE_UPDATE_MODE`); when unset, operators configure policy under `/admin/updates` |
+| `-update-trigger` | *(empty)* | Optional absolute trigger file inside `<STATE_DIRECTORY>` (e.g. `<STATE_DIRECTORY>/update.request`) watched by `ledge-update.path` to enable in-place upgrades from `/admin/updates` |
+| `-update-repo` | `getledge/ledge` | GitHub repository (`owner/repo`) used for release update checks |
 
 Source write tokens (`<INGEST_TOKEN>`) are provisioned through the operator-only
 `/admin/sources` UI (displayed once, stored only as SHA-256 hashes, rotatable
@@ -413,11 +416,43 @@ sessions rather than reusing prior credentials.
 
 ## 8. Upgrades, schema migrations, and rollback boundaries
 
+Ledge displays the running release version next to the logo in the authenticated
+topbar and provides an operator-only **Admin → Updates** (`/admin/updates`)
+panel for checking GitHub Releases and triggering verified in-place upgrades.
+
+### In-place upgrades via Admin → Updates (`systemd.path`)
+
+When installed with `scripts/install.sh`, `ledge.service` keeps
+`NoNewPrivileges=true` and `ProtectSystem=strict`, and delegates privileged
+binary replacement to a root-owned `systemd.path` watcher:
+
+- **Background checks**: Release builds check `https://github.com/getledge/ledge/releases/latest`
+  shortly after startup and every 6 hours (User-Agent `ledge-update`, no host or
+  instance telemetry), caching verified metadata in `<STATE_DIRECTORY>/update.json`
+  (`0600`). Development (`dev`) builds and `off` mode skip all outbound requests.
+- **Policies**: Operators choose **Ask me** (`prompt`, default), **Install updates
+  automatically** (`auto`), or **Don't check** (`off`) in `/admin/updates`
+  (or pin it via `-update-mode` / `LEDGE_UPDATE_MODE`).
+- **Safe apply flow**: Clicking **Update now** writes `<STATE_DIRECTORY>/update.request`,
+  triggering `ledge-update.path` → `ledge-update.service` → `/usr/local/sbin/ledge-update`
+  (which ignores all arguments and runs `ledge update apply`). The root helper:
+  1. Removes `update.request` under an exclusive lock (`/run/ledge-update.lock`).
+  2. Re-fetches the latest release, verifies `SHA256SUMS`, checks free disk space,
+     runs `ldd`, and verifies `<candidate> version` (`cgo_enabled`, `fts5_enabled`,
+     `json_enabled`, and expected version).
+  3. Runs a pre-upgrade encrypted online backup (`pre-upgrade-<UTC_STAMP>`) when
+     `<BACKUP_KEY_FILE>` is present; aborts before stopping the service on failure.
+  4. Saves the previous binary at `<INSTALL_BIN>.prev`, stops `ledge.service`,
+     atomically replaces `<INSTALL_BIN>`, starts `ledge.service`, and polls `/health`.
+  5. Automatically restores `<INSTALL_BIN>.prev` and restarts `ledge.service` if
+     startup or `/health` verification fails, recording the result in
+     `<STATE_DIRECTORY>/update-status.json`.
+
 Ledge tracks schema versions via `PRAGMA user_version` and fails closed on
 startup if a database has a newer `user_version` than the binary supports.
 Destructive in-place downgrades are **not supported**.
 
-### Safe upgrade procedure
+### Manual safe upgrade procedure
 
 1. **Preflight verified backup** while the current version is healthy:
    ```bash

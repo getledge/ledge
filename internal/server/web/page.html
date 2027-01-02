@@ -5,12 +5,13 @@
 <div class="brand-wrap">
 <span class="brand-mark" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3 2.5H6V10.5H13.5V13.5H3V2.5Z" fill="#fff"/><rect x="8" y="6" width="5.5" height="2.4" rx="1" fill="#b7dcff"/></svg></span>
 <h1><a class="brand" href="/investigate">Ledge</a></h1>
+{{if .AppVersion}}<span class="brand-version" title="Ledge {{.AppVersion}}">{{.AppVersion}}</span>{{end}}
 </div>
 <nav class="topnav" aria-label="Primary">
 <a class="nav-item{{if eq .ActiveNav "investigate"}} nav-active{{end}}" href="/investigate">Investigate</a>
 <a class="nav-item{{if eq .ActiveNav "errors"}} nav-active{{end}}" href="/errors">Errors</a>
 <a class="nav-item{{if eq .ActiveNav "alerts"}} nav-active{{end}}" href="/alerts">Alerts</a>
-{{if .IsOperator}}<a class="nav-item{{if eq .ActiveNav "admin"}} nav-active{{end}}" href="/admin/sources">Admin</a>{{end}}
+{{if .IsOperator}}<a class="nav-item{{if eq .ActiveNav "admin"}} nav-active{{end}}" href="/admin/sources">Admin{{if .UpdateAvailable}}<span class="nav-update-dot" title="Update available" aria-label="Update available"></span>{{end}}</a>{{end}}
 </nav>
 </div>
 <div class="topbar-right">

@@ -17,23 +17,25 @@ type errorIssueRow struct {
 }
 
 type errorsView struct {
-	ActiveNav      string
-	CSRF           string
-	Role           string
-	WorkspaceID    string
-	Subject        string
-	IsOperator     bool
-	IsOwner        bool
-	Sources        []sourceInfo
-	StatusFilter   string
-	SourceFilter   string
-	Issues         []errorIssueRow
-	Detail         *sqlite.ErrorIssueDetail
-	DetailSevLabel string
-	Attrs          []attrNode
-	CorrelateFrom  string
-	CorrelateTo    string
-	Notice         string
+	ActiveNav       string
+	AppVersion      string
+	UpdateAvailable bool
+	CSRF            string
+	Role            string
+	WorkspaceID     string
+	Subject         string
+	IsOperator      bool
+	IsOwner         bool
+	Sources         []sourceInfo
+	StatusFilter    string
+	SourceFilter    string
+	Issues          []errorIssueRow
+	Detail          *sqlite.ErrorIssueDetail
+	DetailSevLabel  string
+	Attrs           []attrNode
+	CorrelateFrom   string
+	CorrelateTo     string
+	Notice          string
 }
 
 func severityLabel(n int) string {
@@ -242,18 +244,21 @@ func (s *Server) writeErrorsUIStoreErr(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) buildErrorsViewBase(r *http.Request, sess sqlite.Session, statusFilter, sourceFilter string, detail *sqlite.ErrorIssueDetail, notice string) errorsView {
+	isOp := sess.Role == sqlite.RoleOperator
 	v := errorsView{
-		ActiveNav:    "errors",
-		CSRF:         sess.CSRF,
-		Role:         sess.Role,
-		WorkspaceID:  sess.WorkspaceID,
-		Subject:      sess.Subject,
-		IsOperator:   sess.Role == sqlite.RoleOperator,
-		IsOwner:      sess.Issuer == "owner",
-		StatusFilter: statusFilter,
-		SourceFilter: sourceFilter,
-		Detail:       detail,
-		Notice:       notice,
+		ActiveNav:       "errors",
+		AppVersion:      s.appVersion(),
+		UpdateAvailable: s.hasAvailableUpdate(r.Context(), isOp),
+		CSRF:            sess.CSRF,
+		Role:            sess.Role,
+		WorkspaceID:     sess.WorkspaceID,
+		Subject:         sess.Subject,
+		IsOperator:      isOp,
+		IsOwner:         sess.Issuer == "owner",
+		StatusFilter:    statusFilter,
+		SourceFilter:    sourceFilter,
+		Detail:          detail,
+		Notice:          notice,
 	}
 	if srcs, err := s.store.ListSources(r.Context(), sess.WorkspaceID); err == nil {
 		for _, src := range srcs {

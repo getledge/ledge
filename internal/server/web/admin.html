@@ -29,6 +29,10 @@
 <span>SQLite Health</span>
 <span class="dot {{if .HealthAlarm}}dot-warn{{else}}dot-ok{{end}}" aria-hidden="true"></span>
 </a>
+<a class="admin-rail-link{{if eq .ActiveSection "updates"}} admin-rail-active{{end}}" href="/admin/updates"{{if eq .ActiveSection "updates"}} aria-current="page"{{end}}>
+<span>Updates</span>
+{{if .UpdateAvailable}}<span class="rail-count rail-count-accent">New</span>{{end}}
+</a>
 </div>
 </aside>
 {{end}}
@@ -560,6 +564,154 @@ OTEL_EXPORTER_OTLP_LOGS_HEADERS="Authorization=Bearer &lt;SOURCE_WRITE_TOKEN&gt;
 </div>
 </section>
 {{end}}
+{{end}}
+
+{{if eq .Section "updates"}}
+<div class="page-head">
+<div>
+<h2 class="page-title">Updates</h2>
+<p class="page-sub">Check for new GitHub Releases and apply verified in-place upgrades with automatic pre-upgrade backup and rollback.</p>
+</div>
+<div class="page-head-actions">
+{{if .Update.Updating}}
+<span class="badge b-warn">Updating&hellip;</span>
+{{else if .Update.Ready}}
+<span class="badge b-info">{{.Update.Offer}} available</span>
+{{else if .Update.IsDev}}
+<span class="badge">Development build</span>
+{{else if eq .Update.Mode "off"}}
+<span class="badge">Checks disabled</span>
+{{else}}
+<span class="badge b-ok"><span class="dot dot-ok" aria-hidden="true"></span>Up to date</span>
+{{end}}
+</div>
+</div>
+
+{{if .Update.CheckError}}<p class="login-error" role="alert">{{.Update.CheckError}}</p>{{end}}
+
+{{if .Update.Updating}}
+<section class="card update-wait-card" id="update-wait-card" data-update-wait="true" data-from-version="{{.Update.Running}}">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Installing Update</h3>
+<span class="badge b-warn">Restarting</span>
+</div>
+<span class="meta-muted">From {{.Update.Running}}</span>
+</div>
+<div class="detail-body-inner">
+<p class="update-wait-msg" data-update-wait-msg role="status" aria-live="polite">Downloading, verifying checksum, backing up SQLite, and restarting Ledge. This page will reload automatically once the new version responds.</p>
+<div class="update-actions">
+<a class="btn-secondary btn-xs" href="/admin/updates">Refresh status</a>
+</div>
+</div>
+</section>
+{{end}}
+
+<section class="card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Current Copy</h3>
+<span class="badge b-info">{{.Update.Running}}</span>
+</div>
+<span class="meta-muted">{{.Update.Target}}</span>
+</div>
+<div class="detail-body-inner">
+<dl class="detail-meta compact-meta">
+<dt>Version</dt><dd><code>{{.Update.Running}}</code>{{if .Update.Commit}} <span class="meta-muted">({{.Update.Commit}})</span>{{end}}</dd>
+{{if .Update.BuildTime}}<dt>Built (UTC)</dt><dd><code>{{.Update.BuildTime}}</code></dd>{{end}}
+<dt>Last checked</dt><dd>{{if .Update.CheckedAt}}<code>{{.Update.CheckedAt}}</code>{{else}}<span class="meta-muted">Not checked yet</span>{{end}}</dd>
+</dl>
+
+{{if .Update.IsDev}}
+<div class="admin-callout">
+Running a development build (<code>dev</code>). Update checks and in-place upgrades are disabled for development builds.
+</div>
+{{else if .Update.Ready}}
+<div class="update-status-banner">
+<div class="update-status-info">
+<strong>Ledge {{.Update.Offer}} is ready.</strong>
+<div class="cell-sub">
+Verified against GitHub Release <code>SHA256SUMS</code>.
+{{if .Update.Notes}}<a href="{{.Update.Notes}}" target="_blank" rel="noopener noreferrer">Release notes</a>{{end}}
+</div>
+</div>
+<div class="update-actions">
+{{if .Update.CanApply}}
+<form class="inline-form" method="POST" action="/admin/updates/apply">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button type="submit" id="btn-update-apply" class="btn-primary btn-xs"{{if .Update.Updating}} disabled{{end}}>Update now</button>
+</form>
+{{end}}
+{{if .Update.CanCheck}}
+<form class="inline-form" method="POST" action="/admin/updates/check">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button type="submit" id="btn-update-check" class="btn-secondary btn-xs">Check now</button>
+</form>
+{{end}}
+</div>
+</div>
+{{if not .Update.CanApply}}
+<div class="admin-callout">
+In-place updates are not enabled on this host. Re-run <code>scripts/install.sh</code> (which installs <code>ledge-update.path</code>) or upgrade manually per <code>docs/OPERATIONS.md</code>.
+</div>
+{{end}}
+{{else}}
+<div class="update-actions">
+{{if .Update.CanCheck}}
+<form class="inline-form" method="POST" action="/admin/updates/check">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button type="submit" id="btn-update-check" class="btn-secondary btn-xs">Check now</button>
+</form>
+{{end}}
+{{if eq .Update.Mode "off"}}
+<span class="meta-muted">Update checks are turned off.</span>
+{{else}}
+<span class="meta-muted">Checks run shortly after startup and every 6 hours.</span>
+{{end}}
+</div>
+{{end}}
+
+{{if and .Update.LastState (ne .Update.LastState "running")}}
+<div class="admin-callout{{if or (eq .Update.LastState "failed") (eq .Update.LastState "rolled_back")}} update-callout-warn{{end}}">
+<strong>Last update ({{.Update.LastState}}):</strong> {{.Update.LastMessage}}
+{{if .Update.LastBackup}}<span class="meta-muted"> · Backup: <code>{{.Update.LastBackup}}</code></span>{{end}}
+{{if .Update.LastUpdatedAt}}<span class="meta-muted"> · {{.Update.LastUpdatedAt}}</span>{{end}}
+</div>
+{{end}}
+</div>
+</section>
+
+<section class="card">
+<div class="panel-header">
+<div class="panel-header-left">
+<h3 class="section-h">Update Policy</h3>
+{{if .Update.Pinned}}<span class="badge b-warn">Pinned by server config</span>{{end}}
+</div>
+<span class="meta-muted">No telemetry or instance ID is sent</span>
+</div>
+<form class="detail-body-inner" method="POST" action="/admin/updates/mode">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<div class="update-policy-list">
+<label class="update-policy-option">
+<input type="radio" name="mode" value="prompt"{{if eq .Update.Mode "prompt"}} checked{{end}}{{if .Update.Pinned}} disabled{{end}}>
+<span><strong>Ask me</strong><span class="cell-sub">Check periodically and notify when a newer release is ready. Install only when you click Update now.</span></span>
+</label>
+<label class="update-policy-option">
+<input type="radio" name="mode" value="auto"{{if eq .Update.Mode "auto"}} checked{{end}}{{if .Update.Pinned}} disabled{{end}}>
+<span><strong>Install updates automatically</strong><span class="cell-sub">Check periodically and trigger an in-place upgrade automatically when the host updater is configured.</span></span>
+</label>
+<label class="update-policy-option">
+<input type="radio" name="mode" value="off"{{if eq .Update.Mode "off"}} checked{{end}}{{if .Update.Pinned}} disabled{{end}}>
+<span><strong>Don&rsquo;t check</strong><span class="cell-sub">Skip all outbound GitHub Release checks.</span></span>
+</label>
+</div>
+{{if not .Update.Pinned}}
+<div class="update-actions">
+<button type="submit" id="btn-update-mode-save" class="btn-primary btn-xs">Save policy</button>
+</div>
+{{end}}
+</form>
+</section>
 {{end}}
 
 </div>

@@ -31,6 +31,7 @@ func (s *Server) semFor(r *http.Request) chan struct{} {
 		"/errors", "/errors/open", "/errors/resolved", "/errors/ignored", "/errors/all", "/errors/list", "/errors/detail", "/errors/status",
 		"/alerts", "/alerts/create", "/alerts/toggle", "/alerts/delete", "/alerts/test",
 		"/admin", "/admin/sources", "/admin/ingest", "/admin/tokens", "/admin/health",
+		"/admin/updates", "/admin/updates/mode", "/admin/updates/check", "/admin/updates/apply", "/admin/updates/status",
 		"/admin/api-tokens/create", "/admin/api-tokens/revoke", "/admin/diagnostics", "/security", "/security/passkeys/remove", "/logout",
 		"/api/v1/query", "/api/v1/live/tail", "/api/v1/live/poll", "/api/v1/sources", "/api/v1/views", "/api/v1/diagnostics",
 		"/api/v1/errors", "/api/v1/errors/query",
@@ -152,6 +153,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.adminTokensGET(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/admin/health":
 		s.adminHealthGET(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/updates":
+		s.adminUpdatesGET(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/admin/updates/mode":
+		s.adminUpdatesModePOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/admin/updates/check":
+		s.adminUpdatesCheckPOST(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/admin/updates/apply":
+		s.adminUpdatesApplyPOST(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/updates/status":
+		s.adminUpdatesStatusGET(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/admin/api-tokens/create":
 		s.adminAPITokenCreatePOST(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/admin/api-tokens/revoke":

@@ -59,7 +59,7 @@ func TestAdminConsoleLeftRailRoutesAndRBAC(t *testing.T) {
 	}
 
 	// All new Admin routes reject anon (401) and reader (403).
-	adminPaths := []string{"/admin", "/admin/sources", "/admin/ingest", "/admin/tokens", "/admin/health"}
+	adminPaths := []string{"/admin", "/admin/sources", "/admin/ingest", "/admin/tokens", "/admin/health", "/admin/updates", "/admin/updates/status"}
 	for _, p := range adminPaths {
 		rdResp, err := rdClient.Get(origin + p)
 		if err != nil {
@@ -91,6 +91,7 @@ func TestAdminConsoleLeftRailRoutesAndRBAC(t *testing.T) {
 		{"/admin/ingest", "Ledge - Admin · Ingest Setup", `href="/admin/ingest" aria-current="page"`},
 		{"/admin/tokens", "Ledge - Admin · API Tokens", `href="/admin/tokens" aria-current="page"`},
 		{"/admin/health", "Ledge - Admin · SQLite Health", `href="/admin/health" aria-current="page"`},
+		{"/admin/updates", "Ledge - Admin · Updates", `href="/admin/updates" aria-current="page"`},
 	}
 	for _, tc := range sections {
 		resp, err := opClient.Get(origin + tc.path)

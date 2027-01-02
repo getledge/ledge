@@ -188,6 +188,16 @@ func TestMainCLISubcommandDispatch(t *testing.T) {
 			wantOut:  "sqlite_version",
 		},
 		{
+			name:     "update-missing-subcommand",
+			args:     []string{"update"},
+			wantCode: cli.ExitError,
+		},
+		{
+			name:     "update-apply-invalid-repo",
+			args:     []string{"update", "apply", "-repo", "not-a-slug"},
+			wantCode: cli.ExitError,
+		},
+		{
 			name:     "ship-help",
 			args:     []string{"ship", "--help"},
 			wantCode: cli.ExitOK,

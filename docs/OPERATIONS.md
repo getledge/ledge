@@ -35,9 +35,9 @@ builds the reproducible `linux/amd64` server binary on an Ubuntu 22.04 glibc
 `linux/arm64`, `darwin/amd64`, `darwin/arm64`) and attaches a unified
 `SHA256SUMS` file.
 
-### Automated single-node server install (`scripts/install-server.sh`)
+### Automated single-node server install (`scripts/install.sh`)
 
-On a fresh `linux/amd64` host with `systemd`, `scripts/install-server.sh`
+On a fresh `linux/amd64` host with `systemd`, `scripts/install.sh`
 downloads and SHA-256 verifies `ledge-<VERSION>-linux-amd64`, verifies `ldd`
 and `ledge version` (SQLite FTS5/JSON), creates the `ledge` account and `0700`
 directories, installs `ledge.service` and `ledge-backup.timer`, configures
@@ -45,11 +45,11 @@ Caddy with automatic HTTPS, and prints the one-time owner setup link:
 
 ```bash
 # Domain mode (Caddy Let's Encrypt domain cert + WebAuthn passkey 2FA):
-curl -fsSL https://getledge.dev/install-server.sh | sudo sh -s -- \
+curl -fsSL https://getledge.dev/install.sh | sudo sh -s -- \
   --domain <PUBLIC_HOST> --username <OWNER_USER> --yes
 
 # IP address cert mode (Caddy Let's Encrypt shortlived IP cert + TOTP 2FA):
-curl -fsSL https://getledge.dev/install-server.sh | sudo sh -s -- \
+curl -fsSL https://getledge.dev/install.sh | sudo sh -s -- \
   --ip <PUBLIC_IP> --username <OWNER_USER> --yes
 ```
 

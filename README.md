@@ -105,13 +105,13 @@ Prebuilt, SHA-256 verified server and portable CLI binaries are published via Gi
 
 ```bash
 # Interactive server install (prompts for domain or public IP cert + owner username):
-curl -fsSL https://getledge.dev/install-server.sh | sudo sh
+curl -fsSL https://getledge.dev/install.sh | sudo sh
 
 # Non-interactive with a DNS domain (Caddy auto-HTTPS + WebAuthn passkey 2FA):
-curl -fsSL https://getledge.dev/install-server.sh | sudo sh -s -- --domain <PUBLIC_HOST> --username admin --yes
+curl -fsSL https://getledge.dev/install.sh | sudo sh -s -- --domain <PUBLIC_HOST> --username admin --yes
 
 # Non-interactive with a public IP cert (Caddy Let's Encrypt shortlived IP cert + TOTP 2FA):
-curl -fsSL https://getledge.dev/install-server.sh | sudo sh -s -- --ip auto --username admin --yes
+curl -fsSL https://getledge.dev/install.sh | sudo sh -s -- --ip auto --username admin --yes
 ```
 
 Or build reproducibly from source (`linux/amd64` only, `CGO_ENABLED=1`, `GOTOOLCHAIN=local`, build tags `fts5 sqlite_omit_load_extension`, native glibc dynamic linking):
@@ -176,7 +176,7 @@ Install the prebuilt portable pure-Go CLI (`./cmd/ledge-cli`, zero Go/git needed
 
 ```bash
 # Quick prebuilt CLI install (Linux & macOS, amd64 & arm64):
-curl -fsSL https://getledge.dev/install.sh | sh
+curl -fsSL https://getledge.dev/install-cli.sh | sh
 
 # Or interactive TUI wizard from a local checkout:
 scripts/install-cli.sh

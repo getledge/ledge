@@ -110,7 +110,9 @@ echo "==> Writing unified SHA256SUMS"
     echo "ERROR: no release artifacts found in $ABS_OUT" >&2
     exit 1
   fi
-  sha256sum "${artifacts[@]}" > SHA256SUMS
+  tmp_sums="SHA256SUMS.tmp.$$"
+  sha256sum "${artifacts[@]}" > "$tmp_sums"
+  mv -f "$tmp_sums" SHA256SUMS
   sha256sum -c SHA256SUMS
 )
 

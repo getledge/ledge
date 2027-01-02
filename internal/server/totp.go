@@ -153,7 +153,12 @@ func (s *Server) setupTOTPPOST(w http.ResponseWriter, r *http.Request) {
 	}
 
 	renderEnrollErr := func(status int, msg string) {
-		secret, serr := s.store.EnsurePendingOwnerTOTP(r.Context(), sess.Subject)
+		secret, serr := s.store.GetPendingOwnerTOTP(r.Context(), sess.Subject)
+		if errors.Is(serr, sqlite.ErrNotFound) {
+			// TOTP was already confirmed (e.g. concurrent double-submit); do not clobber it.
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
 		if serr != nil {
 			http.Error(w, "service busy", http.StatusServiceUnavailable)
 			return

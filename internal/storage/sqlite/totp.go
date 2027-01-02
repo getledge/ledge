@@ -181,6 +181,35 @@ func (s *Store) HasConfirmedOwnerTOTP(ctx context.Context, username string) (boo
 	return st.Confirmed, nil
 }
 
+// GetPendingOwnerTOTP returns the existing unconfirmed TOTP secret for
+// username without mutating the database. Returns ErrNotFound if no unconfirmed
+// secret is pending (including if TOTP is already confirmed).
+func (s *Store) GetPendingOwnerTOTP(ctx context.Context, username string) ([]byte, error) {
+	if !IsValidOwnerUsername(username) {
+		return nil, ErrNotFound
+	}
+	var secret []byte
+	err := s.withReader(ctx, func(ctx context.Context, conn *sql.Conn, _ *progressBudget) error {
+		var existing []byte
+		err := conn.QueryRowContext(ctx, `SELECT secret FROM owner_totp WHERE username = ? AND confirmed_at IS NULL`, username).Scan(&existing)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if len(existing) != totpSecretBytes {
+			return ErrNotFound
+		}
+		secret = append([]byte(nil), existing...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return secret, nil
+}
+
 // EnsurePendingOwnerTOTP returns the existing unconfirmed TOTP secret for
 // username if one is already pending, or creates and stores a new unconfirmed
 // 160-bit secret for enrollment.

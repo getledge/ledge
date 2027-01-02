@@ -136,6 +136,35 @@ func TestOwnerAuthTOTPFallbackOnIPOrigin(t *testing.T) {
 		t.Fatal("expected rotated full session cookie")
 	}
 
+	// 6b. A concurrent duplicate POST /setup/totp that passes readStagedOwnerSession
+	// right after confirmation must NOT clobber or unconfirm the enrolled TOTP secret.
+	raceTok, err := srv.createStagedOwnerSession(context.Background(), "ws_prod", "owner_ip", sqlite.SessionStageTOTPEnroll, stagedEnrollTTL)
+	if err != nil {
+		t.Fatalf("createStagedOwnerSession: %v", err)
+	}
+	raceCookie := &http.Cookie{Name: hostSessionCookie, Value: raceTok}
+	raceSess, err := store.GetStagedSession(context.Background(), sha256Hex(raceTok), sqlite.SessionStageTOTPEnroll)
+	if err != nil {
+		t.Fatalf("GetStagedSession: %v", err)
+	}
+	raceForm := url.Values{"csrf": {raceSess.CSRF}, "code": {code0}}
+	reqDup := httptest.NewRequest(http.MethodPost, origin+"/setup/totp", strings.NewReader(raceForm.Encode()))
+	reqDup.Host = "203.0.113.10"
+	reqDup.Header.Set("Origin", origin)
+	reqDup.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqDup.AddCookie(raceCookie)
+	rr = httptest.NewRecorder()
+	srv.ServeHTTP(rr, reqDup)
+	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/login" {
+		t.Fatalf("duplicate POST /setup/totp = %d loc=%q, want 303 /login", rr.Code, rr.Header().Get("Location"))
+	}
+	if has, err := store.HasConfirmedOwnerTOTP(context.Background(), "owner_ip"); err != nil || !has {
+		t.Fatalf("expected TOTP to remain confirmed after duplicate POST, got has=%v err=%v", has, err)
+	}
+	if _, err := store.GetPendingOwnerTOTP(context.Background(), "owner_ip"); err != sqlite.ErrNotFound {
+		t.Fatalf("expected GetPendingOwnerTOTP to return ErrNotFound once confirmed, got %v", err)
+	}
+
 	// 7. Full session accesses /security and shows TOTP 2FA status.
 	reqSec := httptest.NewRequest(http.MethodGet, origin+"/security", nil)
 	reqSec.Host = "203.0.113.10"

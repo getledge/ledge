@@ -61,9 +61,12 @@ jobs:
 
       - name: Determine release version and build timestamp
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ inputs.version }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="$INPUT_VERSION"
             PUBLISH="false"
           else
             VERSION="${GITHUB_REF_NAME}"
@@ -84,6 +87,9 @@ jobs:
           go mod verify
 
       - name: Build reproducible server binary (linux/amd64, glibc 2.35 baseline via ubuntu:22.04)
+        env:
+          REL_VERSION: ${{ steps.meta.outputs.version }}
+          REL_BUILD_TIME: ${{ steps.meta.outputs.build_time }}
         run: |
           OUT_DIR="${RUNNER_TEMP}/ledge-release"
           mkdir -p "$OUT_DIR"
@@ -98,6 +104,8 @@ jobs:
             -e GOMODCACHE="/go/pkg/mod" \
             -e GOPROXY="off" \
             -e GOTOOLCHAIN="local" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
             ubuntu:22.04 \
             bash -euo pipefail -c '
               export DEBIAN_FRONTEND=noninteractive
@@ -106,21 +114,27 @@ jobs:
               git config --global --add safe.directory /src
               cd /src
               ./scripts/build-release.sh "$1" /out "$2"
-            ' -- "${{ steps.meta.outputs.version }}" "${{ steps.meta.outputs.build_time }}"
+              chown -R "${HOST_UID}:${HOST_GID}" /out
+            ' -- "$REL_VERSION" "$REL_BUILD_TIME"
 
       - name: Verify server binary on Ubuntu 24.04 host and record glibc baseline
+        env:
+          REL_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           OUT_DIR="${RUNNER_TEMP}/ledge-release"
-          SERVER_BIN="${OUT_DIR}/ledge-${{ steps.meta.outputs.version }}-linux-amd64"
+          SERVER_BIN="${OUT_DIR}/ledge-${REL_VERSION}-linux-amd64"
           "$SERVER_BIN" version
           ldd "$SERVER_BIN"
           echo "Max GLIBC symbols required:"
           objdump -T "$SERVER_BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 5
 
       - name: Build reproducible portable CLI binaries (linux & darwin, amd64 & arm64)
+        env:
+          REL_VERSION: ${{ steps.meta.outputs.version }}
+          REL_BUILD_TIME: ${{ steps.meta.outputs.build_time }}
         run: |
           OUT_DIR="${RUNNER_TEMP}/ledge-release"
-          ./scripts/build-cli-release.sh "${{ steps.meta.outputs.version }}" "$OUT_DIR" "${{ steps.meta.outputs.build_time }}"
+          ./scripts/build-cli-release.sh "$REL_VERSION" "$OUT_DIR" "$REL_BUILD_TIME"
 
       - name: Verify unified SHA256SUMS
         run: |
@@ -133,9 +147,10 @@ jobs:
         if: steps.meta.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          REL_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           OUT_DIR="${RUNNER_TEMP}/ledge-release"
-          VERSION="${{ steps.meta.outputs.version }}"
+          VERSION="$REL_VERSION"
           PRERELEASE_FLAG=""
           case "$VERSION" in
             *-*) PRERELEASE_FLAG="--prerelease" ;;
